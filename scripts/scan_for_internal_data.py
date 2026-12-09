@@ -134,6 +134,10 @@ TEXT_SUFFIXES = {
 # Scanned as data, never as configuration: .env is the one file that is supposed
 # to hold real values, and it is gitignored.
 SKIP_NAMES = {".env"}
+
+# Per file, in the grouped report. Enough to see what kind of thing was found
+# without reprinting a data file back at you.
+EXAMPLES_PER_FILE = 3
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "evidence", "artifacts", ".venv"}
 
 
@@ -212,7 +216,26 @@ def scan_text(relative: str, text: str) -> list[Finding]:
             value = match.group(2).strip("'\"")
             if _looks_like_a_real_password(value):
                 found.append(Finding((relative, number, "credential", f"{match.group(1)}={value[:2]}...")))
-    return found
+    return _deduplicate(found)
+
+
+def _deduplicate(findings: list[Finding]) -> list[Finding]:
+    """One finding per string per line, keeping the most specific description.
+
+    A URL contains a bare hostname too, so `https://host.example.com/x` fired
+    both checks and every count came out doubled -- "8348 URL host, 8348
+    hostname" for 8,348 strings reads as 16,696 problems. The one with context
+    is the more useful of the two, so it wins.
+    """
+    rank = {"URL host": 0, "UNC share": 0, "credential": 0, "AS instance": 0, "hostname": 1}
+    best: dict[tuple[str, int, str], Finding] = {}
+    for finding in findings:
+        key = (finding[0], finding[1], finding[3])
+        current = best.get(key)
+        if current is None or rank.get(finding[2], 1) < rank.get(current[2], 1):
+            best[key] = finding
+    kept = set(id(finding) for finding in best.values())
+    return [finding for finding in findings if id(finding) in kept]
 
 
 def files_to_scan(staged: bool) -> list[Path]:
@@ -287,12 +310,36 @@ def main() -> int:
               "system or account data.")
         return 0
 
-    print(f"{len(findings)} finding(s) in {scanned} scanned file(s):\n")
-    for relative, number, kind, text in findings:
-        print(f"  {relative}:{number}  {kind}: {text}")
-    print("\nReplace real values with reserved placeholders: example.net, "
-          "example.invalid, or a *.test name. Those can never resolve, which is "
-          "why they are safe to publish.")
+    # Grouped, with a per-file cap. Printed flat, this reported 17,822 lines on
+    # the working copy of an 8,419-row campaign -- every one of them a real URL
+    # in a data file that is *supposed* to hold real URLs. A list that long says
+    # nothing a reader can act on, and the useful statement is per file: which
+    # files hold real data, what kind, and how much.
+    by_file: dict[str, list[Finding]] = {}
+    for finding in findings:
+        by_file.setdefault(finding[0], []).append(finding)
+
+    print(f"{len(findings)} finding(s) across {len(by_file)} of {scanned} "
+          "scanned file(s):\n")
+
+    for relative in sorted(by_file):
+        hits = by_file[relative]
+        kinds: dict[str, int] = {}
+        for _path, _number, kind, _text in hits:
+            kinds[kind] = kinds.get(kind, 0) + 1
+        summary = ", ".join(f"{count} {kind}" for kind, count in sorted(kinds.items()))
+        print(f"  {relative}  ({summary})")
+        for _path, number, kind, text in hits[:EXAMPLES_PER_FILE]:
+            print(f"      line {number}: {kind}: {text}")
+        if len(hits) > EXAMPLES_PER_FILE:
+            print(f"      ... and {len(hits) - EXAMPLES_PER_FILE} more in this file")
+
+    print("\nIn code and documentation: replace real values with reserved "
+          "placeholders -- example.net, example.invalid, or a *.test name. Those "
+          "can never resolve, which is why they are safe to publish.")
+    print("In data files that are meant to hold real values (your input sheet, "
+          "your reports): leave them alone and make sure they are gitignored. "
+          "This list is then the answer to 'what must never be committed'.")
     return 1
 
 
