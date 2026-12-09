@@ -96,8 +96,9 @@ is now *retried*, `FIORI_SU53_FILTER_ATTEMPTS` times (default 3):
   was lost and recovered.
 
 This is worth retrying rather than accepting because the loss is permanent. An
-unfiltered SU53 is reported `Not Executed`, so at 5% a campaign of several thousand rows loses
-the authorization evidence for roughly **420 rows** — and SU53's own data ages
+unfiltered SU53 is reported `Not Executed`, so at 5% one row in twenty loses
+its authorization evidence — on a sheet of 8,419 rows that is about 420 of them
+— and SU53's own data ages
 out within hours, so re-running the row is the only recovery. Catching it inside
 the run costs a few seconds; catching it afterwards is not possible.
 
