@@ -1,0 +1,5 @@
+TestID,TestRun,Execution_Date,Execution_Time,Test User ID,Business role,System,Client,URL,Fiori App ID,Fiori App Name,SearchAppName,Login_Check,Login Error SS,Fiori_App_execution,Fiori App Error SS,Fiori_App_ID_executed,Fiori_App_ID_error SS,Fiori_gateway_errorlog,Fiori Gateway Error SS,Authorisation check,Auth Error SS
+Test1,Y,,,TEST_USER_1,Example Business Role,S4D,100,https://sap.example.net:8011/sap/bc/ui2/flp?sap-client=100&sap-language=EN,F2680,Manage Material Valuations,Manage Material Valuations,,,,,,,,,,
+Test2,N,,,TEST_USER_1,Example Business Role,S4D,100,https://sap.example.net:8011/sap/bc/ui2/flp,KSPI,Run Plan Price Calculation - Cost Centers,Run Plan Price Calculation,,,,,,,,,,
+Test3,Y,,,TEST_USER_2,Another Example Role,S4D,100,https://sap.example.net:8011/sap/bc/ui2/flp,F0842,Manage Journal Entries,,,,,,,,,,,
+Test4,,,,TEST_USER_2,Another Example Role,S4D,100,https://sap.example.net:8011/sap/bc/ui2/flp,F1490,Display Line Items in General Ledger,,,,,,,,,,,

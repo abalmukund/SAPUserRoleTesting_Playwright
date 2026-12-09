@@ -1,0 +1,41 @@
+# Credentials and machine-local settings.
+.env
+.env.local
+
+# Your real input sheet: it names real test accounts and real hosts, which is
+# exactly what must not be committed. The example stays tracked.
+Input/*.csv
+Input/*.xlsx
+!Input/UserRole_Input.example.csv
+
+# Results. The sample is the column-layout contract and stays tracked;
+# everything a run produces does not.
+Output/*
+!Output/UserRole_Result.sample.csv
+
+# Evidence bundles: screenshots and HTML of real SAP screens, with real user
+# IDs on them.
+evidence/
+artifacts/
+
+# Saved browser sessions are live credentials in file form.
+auth/
+*.storage-state.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Dependency downloads for an offline install.
+wheels/
