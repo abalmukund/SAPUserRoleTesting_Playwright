@@ -28,7 +28,7 @@ Underneath it is just two settings, `FIORI_BATCH_SIZE` and `FIORI_BATCH`, which
 slice the rows TestRun already selected. The two controls compose: TestRun says
 which rows are in the campaign at all, the batch says how much of it this
 process runs. An out-of-range batch number is an **error**, not an empty run —
-driving 85 batches from a script, a batch that quietly tests nothing and reports
+driving dozens of batches from a script, a batch that quietly tests nothing and reports
 success is the failure you would never notice.
 
 Batches run **sequentially, never in parallel**, and that is deliberate. Two
@@ -54,19 +54,36 @@ measured windows and attribute one row's denials to another — which is the one
 way this suite can produce confident, wrong findings. So every row for a user
 stays in one process, in file order.
 
-Users are packed heaviest-first, because the distribution is very uneven: on
-one matrix measured here the busiest user had 737 rows and the lightest 74, and
-round-robin would leave one worker running for hours after the others finished.
+Users are packed heaviest-first, because the distribution is usually very
+uneven, and round-robin would leave one worker running for hours after the
+others had finished.
+
+### A worked example
+
+The table below is **not a property of the suite**. It is arithmetic on one
+particular sheet, written out so you can redo it for yours:
+
+* **8,419 rows**
+* **about 65 seconds per row**, per worker
+* **35 test users**, the busiest holding **737** rows and the lightest **74**
+
+Serial is then 8,419 x 65 s, about **152 hours**. With W workers it is however
+long the *longest partition* takes. And because a user is never split, the
+floor is the busiest single user: 737 x 65 s, about **13.3 hours**, no matter
+how many workers are started.
 
 | workers | wall clock | note |
 | --- | --- | --- |
 | 1 | 152 h | |
 | 4 | 38 h | |
 | 8 | 19.5 h | |
-| 12 | 13.3 h | floor — the busiest single user |
+| 12 | 13.3 h | floor — the busiest user, at 737 rows |
 
 **A user is never split, so no number of workers beats the heaviest user.** Past
-12 workers you are adding load for nothing.
+the point where each worker holds one user, more workers add load for nothing.
+
+Run `python run.py list` against your own sheet and it prints the rows per user
+and names that floor, so none of the numbers above have to be trusted.
 
 This was only built after measuring that it is safe —
 `scripts/probe_parallel.py` confirmed on this system that two concurrent Web GUI
@@ -74,7 +91,8 @@ sessions as the **same super user** coexist (no multiple-logon dialog, neither
 kills the other) and that each session's SU53 keeps its own target user after
 both have been filtered. That matters because there is only **one** diagnostic
 user for the whole campaign — it comes from `FIORI_SUPER_USER`, and the supplied
-matrix named the same account on every row before that moved to `.env` — so
+sheet it was built against named the same account on every row before that
+moved to `.env` — so
 partitioning by test user does *not* separate the diagnostic sessions.
 **Re-run that probe before trusting this on another
 system** — a system with `login/disable_multi_gui_login` set would raise a
@@ -118,7 +136,7 @@ Two things it buys.
 **A failure that is really an input defect is readable in one file.**
 `SearchAppName` is the column that earns this. Apps are located by name, so when
 a row fails with "app not found" that column is the string that was actually
-searched for. On the matrix measured here it was **blank on every row**, which is
+searched for. On one sheet measured here it was **blank on every row**, which is
 itself the explanation for a whole class of failures — and it is reported blank
 rather than defaulted to the app name, because the blank is the finding.
 
