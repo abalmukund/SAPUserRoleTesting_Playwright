@@ -144,7 +144,8 @@ SU53 and /IWFND/ERROR_LOG are Dynpro transactions whose field labels vary by
 release and language, and single sign-on will silently hand you the wrong user.
 Both are covered, with the probes that tell you what your system actually does,
 in **[docs/adapting-to-your-system.md](docs/adapting-to-your-system.md)**. It is
-worth the ten minutes.
+worth the ten minutes. When something does go wrong,
+[docs/troubleshooting.md](docs/troubleshooting.md) is symptom-first.
 
 ## Documentation
 
@@ -153,6 +154,7 @@ worth the ten minutes.
 | [docs/adapting-to-your-system.md](docs/adapting-to-your-system.md) | Probing a new system, the SSO trap, input encodings |
 | [docs/large-campaigns.md](docs/large-campaigns.md) | Batches, parallel partitioning, resuming, measured timings |
 | [docs/how-it-works.md](docs/how-it-works.md) | How apps are reached and how the diagnostics are driven |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom to cause, and which probe to run |
 | [docs/gotchas.md](docs/gotchas.md) | Specific wrong results, and what caused them |
 | [docs/development.md](docs/development.md) | Working on the suite; the offline test suite |
 
