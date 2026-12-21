@@ -5,21 +5,22 @@ one CSV would interleave half-written rows. This stitches them back together in
 TestID order so the campaign has a single deliverable.
 
 Checks as it goes, because a silently short merge is the thing you would not
-notice on an 8,419-row run:
+notice on a long run:
 
-  * every part has the exact expected header, so a layout change cannot be
-    merged away
+  * every part's header matches the expected layout, so a layout change cannot
+    be merged away -- except for a part written before a column was *appended*,
+    which is accepted and back-filled blank; see `_check_header`
   * duplicate TestIDs are reported -- they mean two workers ran the same row,
     which would mean the partition leaked
   * the total is compared against the input, so missing rows are named
 
-    python scripts/combine_reports.py --run-id 20261208-143154
-    python scripts/combine_reports.py --run-id 20261208-143154 --out merged.csv
+    python scripts/combine_reports.py --run-id 20260101-090000
+    python scripts/combine_reports.py --run-id 20260101-090000 --out merged.csv
 
 A campaign that was paused and resumed has one run id per leg, so pass them all
 and they merge into the one sheet:
 
-    python scripts/combine_reports.py --run-id 20261208-163324 20261209-081500
+    python scripts/combine_reports.py --run-id 20260101-090000 20260102-091500
 
 Resumed legs do not re-run finished rows, so this normally finds no duplicates;
 if it does, it says which reading of them applies.
@@ -43,6 +44,31 @@ def _natural(test_id: str) -> tuple:
     """Sort Test2 before Test10, which a plain string sort would not."""
     digits = "".join(ch for ch in test_id if ch.isdigit())
     return (0, int(digits)) if digits else (1, test_id)
+
+
+def _check_header(header: list[str]) -> list[str]:
+    """Columns missing from `header`, or raise if it is not a known layout.
+
+    Exact match is the normal case. The one other header accepted is a *prefix*
+    of the expected one -- a part written before a column was appended, which is
+    what every existing report became the moment `Auth Error Code` was added.
+    Those merge with the new columns blank.
+
+    A prefix is safe to accept where a general subset would not be. Every column
+    the part does have is in the same position with the same name, so no cell can
+    land under the wrong header; the only difference is where the row stops. A
+    reordered or renamed column still aborts, which is the drift this check
+    exists to catch.
+    """
+    expected = list(RESULT_COLUMNS)
+    if header == expected:
+        return []
+    if header == expected[: len(header)]:
+        return expected[len(header) :]
+    raise ValueError(
+        "header does not match the expected layout and is not an earlier "
+        "version of it (a column was renamed, reordered or removed)"
+    )
 
 
 def main() -> int:
@@ -71,18 +97,39 @@ def main() -> int:
         parts.extend(found)
 
     rows: list[dict] = []
+    back_filled: dict[str, list[str]] = {}
     for part in parts:
         with part.open(newline="", encoding="utf-8-sig") as handle:
             reader = csv.DictReader(handle)
             header = reader.fieldnames or []
-            if header != list(RESULT_COLUMNS):
-                print(f"ERROR: {part.name} has an unexpected header.")
+            try:
+                missing = _check_header(header)
+            except ValueError as exc:
+                print(f"ERROR: {part.name} has an unexpected header -- {exc}.")
                 print(f"  expected: {list(RESULT_COLUMNS)}")
                 print(f"  found:    {header}")
                 return 2
             part_rows = list(reader)
-        print(f"  {part.name}: {len(part_rows)} row(s)")
+        if missing:
+            back_filled[part.name] = missing
+            # Written explicitly rather than left to DictWriter's restval, so a
+            # back-filled cell is an empty string in the output exactly as a
+            # freshly written one is -- not absent, and not None.
+            for row in part_rows:
+                for column in missing:
+                    row.setdefault(column, "")
+        note = f"  (back-filled {', '.join(missing)})" if missing else ""
+        print(f"  {part.name}: {len(part_rows)} row(s){note}")
         rows.extend(part_rows)
+
+    if back_filled:
+        print(
+            f"\nNOTE: {len(back_filled)} part(s) predate a column that has since "
+            "been appended, so that column is blank on their rows. Blank there "
+            "means 'this run did not record it', which is not the same as the "
+            "column's own meaning for blank -- do not read those cells as a "
+            "result."
+        )
 
     seen: dict[str, int] = {}
     for row in rows:

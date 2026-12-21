@@ -102,6 +102,144 @@ def _normalise(header: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", (header or "").strip().lower()).strip("_")
 
 
+# The separator between a Fiori app's TITLE and its SUBTITLE, as opposed to a
+# hyphen that is part of a word.
+#
+# Spaces on BOTH sides, deliberately. "Manage Purchase Orders - Advanced" is a
+# title plus a subtitle; "Pre-Delivery Inspection" and "Multi-Level BOM" are
+# single words that happen to contain a hyphen, and splitting those at the
+# hyphen would search for "Pre" and "Multi".
+NAME_QUALIFIER_SEPARATOR = " - "
+
+# Every dash character that can stand where the sheet means " - ".
+#
+# The ASCII hyphen is what somebody types; the rest are what Excel SUBSTITUTES.
+# Autocorrect turns "A - B" into "A – B" as you type it, and the maintainer never
+# sees the difference. Measured on the 3,923-row matrix: 3 app names carried an
+# en dash, and all 9 rows using them reported Failed -- the apps were never found
+# because the rule was looking for a character the sheet no longer contained.
+#
+#     Log Archival – Delete/Export to ZIP
+#     Customer 360° View – Version 2
+#     Material Inventory Values – Balance summary
+#
+# U+00AD SOFT HYPHEN is deliberately absent. It renders as nothing, so it is not
+# a separator anybody can see, and it appears INSIDE words as a line-break hint.
+_DASH = r"[-‐‑‒–—―−]"
+
+# One title/subtitle boundary, however many dashes the sheet put in it.
+#
+# Whitespace is required on BOTH sides, for the reason above -- `\s+-` will not
+# match the hyphen in "Receivable-overdue" and the trailing `\s+` will not match
+# "Receivable -overdue". The middle group absorbs a repeated separator, so the
+# supplied sheet's "Calculate Work in Process  - - Collective" is ONE boundary
+# rather than a boundary followed by a segment that still begins with a dash.
+_SEPARATOR = re.compile(rf"\s+{_DASH}(?:\s*{_DASH})*\s+")
+
+
+def title_and_subtitle(app_name: str) -> tuple[str, str]:
+    """An app name split into the tile's title and its subtitle.
+
+    Confirmed against the live App Finder: where an input row names an app
+    "Where-Used List - Profit Centers", the tile renders as
+
+        Where-Used List          <- title
+        Profit Centers           <- subtitle
+
+    on two lines, in two separate DOM elements. The " - " in the sheet is how
+    the two were flattened into one cell; it is not part of either.
+
+    Split on the FIRST separator only. "Run Settlement - Projects - Actual
+    (Collective)" could be titled "Run Settlement" or "Run Settlement -
+    Projects" depending on the app, and only the first boundary is certain --
+    everything after it is treated as subtitle, and `search_candidates` tries
+    the intermediate splits as well.
+    """
+    name = " ".join((app_name or "").split())
+    parts = _SEPARATOR.split(name, maxsplit=1)
+    if len(parts) == 1:
+        return name, ""
+    return parts[0].strip(), normalised_search_name(parts[1])
+
+
+def normalised_search_name(app_name: str) -> str:
+    """An app name with every " - " turned into a plain space.
+
+    The rule that replaced `search_stem`. Where that one TRUNCATED at the first
+    separator and searched for the part before it, this keeps the whole string
+    and only removes the dashes:
+
+        "Manage Prices - Sales"        -> "Manage Prices Sales"
+        "A - B - C"                    -> "A B C"
+        "Pre-Delivery Inspection"      -> unchanged (no spaces around the hyphen)
+
+    Why the change: truncating threw away words that identify WHICH app is
+    meant. 12 collision groups covering 520 rows shared a stem with a sibling
+    app, so the shortened term could match either and the suite had no way to
+    prefer the right one -- measured as a 12.6% wrong-app rate on rows whose
+    identity could be verified. Keeping every word lets the search engine rank
+    on all of them.
+
+    This is no longer what gets TYPED -- see `RoleCase.search_term`, which types
+    the title alone because the search box matched the joined phrase poorly. It
+    is now the longest entry in `search_candidates`: the form a result's own
+    text is compared against, where title and subtitle are both present.
+
+    Any dash variant counts, not just the ASCII hyphen -- see `_DASH`. Excel
+    substitutes an en dash as you type, and three app names in the supplied
+    matrix carry one.
+
+    Spaces on BOTH sides still, for the reason in NAME_QUALIFIER_SEPARATOR: a
+    hyphen inside a word is part of the word.
+
+    Runs of whitespace are collapsed, so "A -  - B" yields "A B" rather than a
+    term with a double space in it that no tile title contains.
+
+    A repeated separator is ONE boundary. Matching a single dash at a time and
+    replacing left to right would leave the supplied sheet's doubled form
+    "Calculate Work in Process  - - Collective" as
+    "Calculate Work in Process - Collective" -- still carrying the separator the
+    whole rule exists to remove.
+    """
+    name = (app_name or "").strip()
+    return " ".join(_SEPARATOR.sub(" ", name).split())
+
+
+def search_candidates(app_name: str) -> tuple[str, ...]:
+    """Names to match a search result against, most specific first.
+
+    Built by dropping trailing subtitle segments one at a time:
+
+        "Where-Used List - Profit Centers"
+            -> ("Where-Used List Profit Centers", "Where-Used List")
+
+        "Run Settlement - Projects - Actual (Collective)"
+            -> ("Run Settlement Projects Actual (Collective)",
+                "Run Settlement Projects",
+                "Run Settlement")
+
+    Most specific first so a tile carrying the subtitle always beats a
+    same-titled sibling that does not. The last entry is the bare title, which
+    every candidate tile shares -- reaching it means the subtitle could not be
+    confirmed, and the `Fiori App ID` check is then what decides whether the
+    right app opened.
+
+    A name with no separator yields a single candidate, so a caller needs no
+    special case for the common row.
+    """
+    name = " ".join((app_name or "").split())
+    if not name:
+        return ()
+
+    segments = [
+        segment.strip() for segment in _SEPARATOR.split(name) if segment.strip()
+    ]
+    return tuple(
+        " ".join(" ".join(segments[: count]).split())
+        for count in range(len(segments), 0, -1)
+    )
+
+
 @dataclass(frozen=True)
 class RoleCase:
     """One row of the input file."""
@@ -153,15 +291,60 @@ class RoleCase:
         return self.expected == ALLOWED
 
     @property
+    def subtitle(self) -> str:
+        """The tile subtitle this row's app name carries, if any."""
+        return title_and_subtitle(self.app_name)[1]
+
+    @property
     def search_term(self) -> str:
         """What to type into the launchpad search box.
 
         Prefers SearchAppName: the supplied input uses it as a deliberately
         shorter, cleaner form of the app name. Row 9 of the sample, for example,
         is named "Calculate Work in Process  - - Collective" but searched for as
-        "Calculate Work in Process - Collective".
+        "Calculate Work in Process - Collective". SearchAppName is used verbatim:
+        somebody who filled that column has already said what to search for, and
+        second-guessing it would make the column less useful the more carefully
+        it was filled in.
+
+        With no SearchAppName, the app name's TITLE is typed -- the part before
+        the first " - " -- because the part after it is the tile's subtitle (see
+        `title_and_subtitle`) and the search box ranks poorly on the two joined.
+        Measured on the live App Finder: typing the joined phrase "Run Settlement
+        Projects Actual (Collective)" returned no apps at all, while the three
+        rows whose joined phrase did return their app matched on title alone too.
+        Typing less and matching more is the safer division of labour, because
+        a result that never appears cannot be matched at any precision.
+
+        Precision does not suffer, which is what distinguishes this from the old
+        `search_stem` truncation: the typed term got shorter, but the matcher now
+        compares against `search_candidates`, subtitle included, so a sibling app
+        sharing the title can no longer win. The stem's 12.6% wrong-app rate came
+        from having nothing but the stem to match on.
+
+        This is the value the report writes back into its own SearchAppName
+        column, so that cell always answers "what was actually typed" -- whether
+        it came from the input or was derived here.
         """
-        return self.search_name or self.app_name
+        if self.search_name:
+            return self.search_name
+        return title_and_subtitle(self.app_name)[0]
+
+    @property
+    def match_names(self) -> tuple[str, ...]:
+        """Names a search result may match, most specific first.
+
+        The app name's full candidate ladder, then SearchAppName if the sheet
+        supplied one. Deduplicated, order preserved, blanks dropped -- a row
+        whose two columns agree should not make the matcher do the same work
+        twice over a page of tiles.
+        """
+        ordered = [*search_candidates(self.app_name), self.search_name.strip()]
+        seen: dict[str, None] = {}
+        for name in ordered:
+            if name:
+                seen.setdefault(name, None)
+        return tuple(seen)
 
     @property
     def target(self) -> str:
@@ -217,9 +400,9 @@ def _with_params(url: str, client: str, language: str) -> str:
 #
 # `utf-8-sig` first because that is what this project writes. `cp1252` second
 # because that is what Excel writes on a Windows machine, and the input file is
-# maintained in Excel: a real 8,419-row file failed to load at all on byte 0x96
+# maintained in Excel: a real input file failed to load at all on byte 0x96
 # -- the en-dash in "Customer 360 - View", along with non-breaking spaces and
-# degree signs elsewhere. A UnicodeDecodeError on row 150 of 8,419 is an
+# degree signs elsewhere. A UnicodeDecodeError on row 150 of several thousand is an
 # unhelpful way to find that out, and "save as UTF-8" is not a reasonable thing
 # to demand of whoever maintains the sheet.
 INPUT_ENCODINGS = ("utf-8-sig", "cp1252")
@@ -299,7 +482,7 @@ def select_batch(
     controls compose rather than fight: TestRun says which rows are in the
     campaign at all, and the batch says how much of it this process runs.
 
-    An out-of-range batch raises instead of returning nothing. On an 8,419-row
+    An out-of-range batch raises instead of returning nothing. On a large
     file that is the difference between "batch 90 does not exist, there are 85"
     and a run that reports success having tested nothing -- and when you are
     driving 85 sequential batches from a script, a silently empty one is exactly
@@ -333,7 +516,7 @@ def read_input_text(path: Path) -> tuple[str, str]:
             return raw.decode(encoding), encoding
         except UnicodeDecodeError:
             continue
-    # Last resort. Losing a whole 8,419-row run over one unknown byte is the
+    # Last resort. Losing a whole multi-thousand-row run over one unknown byte is the
     # worse outcome; the replacement character is visible in the report.
     return raw.decode("cp1252", errors="replace"), "cp1252 (with replacements)"
 

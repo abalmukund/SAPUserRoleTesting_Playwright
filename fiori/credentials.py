@@ -9,7 +9,7 @@ credentials in it is just a test matrix.
 **Resolution order, per value: sheet, then environment, then prompt.**
 
 The sheet still wins when it has a value, and that order is deliberate rather
-than careless. An 8,419-row campaign cannot migrate atomically: the file in use
+than careless. A long campaign cannot migrate atomically: the file in use
 today still has the columns, so a run must keep working while the columns are
 emptied, and a half-emptied sheet must behave predictably -- a blank cell falls
 through to the environment, a filled one does not. Reversing the order would

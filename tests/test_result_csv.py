@@ -10,15 +10,19 @@ import pytest
 
 from fiori.config import PROJECT_ROOT
 from fiori.result_csv import (
+    AUTH_CODE_NONE,
     FAILED,
     NA,
     NOT_EXECUTED,
+    NOT_FOUND,
     PASSED,
     RESULT_COLUMNS,
     ResultRow,
     ResultWriter,
     app_execution_verdict,
+    auth_error_code,
 )
+from fiori.sap_parse import SU53_FAILURE_CODES
 
 SAMPLE = PROJECT_ROOT / "Output" / "UserRole_Result.sample.csv"
 
@@ -48,17 +52,26 @@ class TestMatchesTheAgreedLayout:
 
     @pytest.mark.skipif(not SAMPLE.is_file(), reason="sample report not present")
     def test_sample_values_use_the_vocabulary_we_write(self):
-        """Every status in the sample must be one we can actually produce."""
-        allowed = {PASSED, FAILED, NOT_EXECUTED}
-        status_columns = (
-            "Login_Check",
-            "Fiori_App_execution",
-            "Fiori_gateway_errorlog",
-            "Authorisation check",
-        )
+        """Every status in the sample must be one we can actually produce.
+
+        `NOT_FOUND` is allowed in `Fiori_App_execution` ALONE, which is why the
+        allowed set is per column rather than shared. Any other column saying
+        "Not Found" would be a value no code path can produce, and the sample is
+        what people read to learn what the columns mean.
+        """
+        shared = {PASSED, FAILED, NOT_EXECUTED}
+        allowed_by_column = {
+            "Login_Check": shared,
+            "Fiori_App_execution": shared | {NOT_FOUND},
+            "Fiori_App_ID_executed": shared,
+            "Fiori_gateway_errorlog": shared,
+            "Authorisation check": shared,
+        }
         for row in read_rows(SAMPLE):
-            for column in status_columns:
-                assert row[column] in allowed, f"{column}={row[column]!r} in the sample"
+            for column, allowed in allowed_by_column.items():
+                assert row[column] in allowed, (
+                    f"{column}={row[column]!r} in the sample"
+                )
 
 
 class TestResultRow:
@@ -94,6 +107,115 @@ class TestResultRow:
         row = ResultRow(test_id="Test1", user="U1").to_csv_dict()
 
         assert set(row) == set(RESULT_COLUMNS)
+
+
+class TestAuthErrorCode:
+    """The SU53 INT4 code behind a failed authorization check.
+
+    The column's three states are all meaningful and all different, which is
+    the whole reason it is not simply blank-or-code.
+    """
+
+    def test_it_defaults_to_blank_not_na(self):
+        """Blank means "nothing was denied, so there is no code".
+
+        N/A is reserved for a denial whose code could not be read. Defaulting
+        to N/A would make every clean row look like an unreadable denial, and
+        this column exists to be filtered on.
+        """
+        row = ResultRow(test_id="Test1", user="U1").to_csv_dict()
+
+        assert row["Auth Error Code"] == ""
+        assert row["Auth Error Code"] != AUTH_CODE_NONE
+
+    def test_one_code_is_rendered_as_itself(self):
+        assert auth_error_code([12]) == "12"
+        assert auth_error_code([4]) == "4"
+
+    def test_several_codes_are_joined_lowest_first(self):
+        """Never reduced to one: 4 and 12 call for different fixes, so picking
+        either sends somebody to do half the work."""
+        assert auth_error_code([4, 12]) == "4;12"
+
+    def test_no_code_on_a_failed_row_is_na_not_blank(self):
+        """The distinction the whole column rests on.
+
+        This is only ever called on a Failed row, so an empty list means "the
+        screen had no INT4 column", not "nothing was denied". Returning blank
+        would hide a real denial from anyone filtering on this column.
+        """
+        assert auth_error_code([]) == AUTH_CODE_NONE
+        assert auth_error_code([]) != ""
+
+    def test_the_separator_needs_no_csv_quoting(self):
+        """Why a semicolon and not a comma.
+
+        An unquoted comma would split one cell into two and shift every column
+        after it -- on the last column, that silently widens the row.
+        """
+        assert "," not in auth_error_code([4, 12])
+
+    def test_a_code_is_written_verbatim(self):
+        row = ResultRow(
+            test_id="Test1", user="U1", auth_check=FAILED, auth_error_code="12"
+        ).to_csv_dict()
+
+        assert row["Authorisation check"] == FAILED
+        assert row["Auth Error Code"] == "12"
+
+    def test_several_codes_survive_the_csv_round_trip(self, tmp_path):
+        """The regression a semicolon invites: "4;12" split across two columns.
+
+        A comma would have done exactly that. The separator is a semicolon so
+        the cell needs no quoting to stay one cell -- but it is still written
+        through csv and read back here, because that is the claim.
+        """
+        path = tmp_path / "out.csv"
+        writer = ResultWriter(path)
+        writer.add(
+            ResultRow(
+                test_id="Test1", user="U1", auth_check=FAILED, auth_error_code="4;12"
+            )
+        )
+
+        rows = read_rows(path)
+
+        assert len(rows) == 1
+        assert rows[0]["Auth Error Code"] == "4;12"
+        assert rows[0]["Authorisation check"] == FAILED
+
+    @pytest.mark.skipif(not SAMPLE.is_file(), reason="sample report not present")
+    def test_the_sample_only_carries_codes_on_failed_rows(self):
+        """The invariant the live code enforces, pinned against the contract.
+
+        A code beside a Passed or a Not Executed would be read as a denial the
+        verdict column does not report. Not Executed matters most: it means
+        SU53 was never attributable to this test user, so any code on that
+        screen belongs to somebody else's row.
+        """
+        for row in read_rows(SAMPLE):
+            code = row["Auth Error Code"]
+            if row["Authorisation check"] == FAILED:
+                assert code, f"{row['TestID']}: Failed with no code"
+            else:
+                assert not code, (
+                    f"{row['TestID']}: {row['Authorisation check']} "
+                    f"carries code {code!r}"
+                )
+
+    @pytest.mark.skipif(not SAMPLE.is_file(), reason="sample report not present")
+    def test_the_sample_uses_only_codes_that_mean_a_denial(self):
+        """4 and 12 are the only codes SU53_FAILURE_CODES treats as denials.
+
+        16 ("no profile in the user master record") and 24 (a field specified
+        wrongly by the calling program) are different problems, and reporting
+        one as a denial would send somebody granting authorizations that were
+        never the issue -- so neither can legitimately appear here.
+        """
+        allowed = {str(code) for code in SU53_FAILURE_CODES} | {AUTH_CODE_NONE}
+        for row in read_rows(SAMPLE):
+            for code in filter(None, row["Auth Error Code"].split(";")):
+                assert code in allowed, f"{row['TestID']}: unexpected code {code!r}"
 
 
 class TestWriter:
@@ -256,16 +378,16 @@ class TestTimestampedReportFile:
     def test_the_run_stamp_goes_before_the_extension(self, monkeypatch):
         config = self._config(monkeypatch, FIORI_RESULT_TIMESTAMP="true")
 
-        resolved = config.resolved_result_file("20261208-091500")
+        resolved = config.resolved_result_file("20260101-090000")
 
-        assert resolved.name == "UserRole_Result_20261208-091500.csv"
+        assert resolved.name == "UserRole_Result_20260101-090000.csv"
         assert resolved.suffix == ".csv"
 
     def test_two_runs_get_two_files(self, monkeypatch):
         config = self._config(monkeypatch, FIORI_RESULT_TIMESTAMP="true")
 
-        first = config.resolved_result_file("20261208-091500")
-        second = config.resolved_result_file("20261208-104500")
+        first = config.resolved_result_file("20260101-090000")
+        second = config.resolved_result_file("20260101-104500")
 
         assert first != second
         assert first.parent == second.parent
@@ -274,7 +396,7 @@ class TestTimestampedReportFile:
         """A downstream job watching one path needs a stable name."""
         config = self._config(monkeypatch, FIORI_RESULT_TIMESTAMP="false")
 
-        resolved = config.resolved_result_file("20261208-091500")
+        resolved = config.resolved_result_file("20260101-090000")
 
         assert resolved.name == "UserRole_Result.csv"
 
@@ -286,12 +408,12 @@ class TestTimestampedReportFile:
     def test_the_directory_is_preserved(self, monkeypatch):
         config = self._config(monkeypatch, FIORI_RESULT_TIMESTAMP="true")
 
-        resolved = config.resolved_result_file("20261208-091500")
+        resolved = config.resolved_result_file("20260101-090000")
 
         assert resolved.parent == config.result_file.parent
 
     def test_the_writer_creates_the_stamped_file(self, tmp_path):
-        stamped = tmp_path / "Output" / "UserRole_Result_20261208-091500.csv"
+        stamped = tmp_path / "Output" / "UserRole_Result_20260101-090000.csv"
 
         ResultWriter(stamped)
 
@@ -299,12 +421,12 @@ class TestTimestampedReportFile:
         assert stamped.read_text(encoding="utf-8").startswith("TestID,")
 
     def test_a_second_run_does_not_touch_the_first_file(self, tmp_path):
-        first = tmp_path / "UserRole_Result_20261208-091500.csv"
+        first = tmp_path / "UserRole_Result_20260101-090000.csv"
         writer = ResultWriter(first)
         writer.add(ResultRow(test_id="Test1", user="U1"))
         before = first.read_text(encoding="utf-8")
 
-        ResultWriter(tmp_path / "UserRole_Result_20261208-104500.csv")
+        ResultWriter(tmp_path / "UserRole_Result_20260101-104500.csv")
 
         assert first.read_text(encoding="utf-8") == before
 
@@ -429,6 +551,43 @@ class TestAppExecutionVerdict:
             == FAILED
         )
 
+    def test_an_app_that_was_never_located_reports_not_found(self):
+        """"Not Found", not "Failed" -- the two need different people.
+
+        Not Found is usually the app NAME, a defect in the input row. Failed
+        means a real app was reached and would not run, which is a role problem.
+        Reporting both as Failed is what made 841 rows of the 16/12 run one
+        undifferentiated pile.
+        """
+        assert (
+            app_execution_verdict(
+                opened=False, odata_denied=False, wrong_app=False, not_found=True
+            )
+            == NOT_FOUND
+        )
+
+    def test_not_found_wins_over_the_other_three(self):
+        """Nothing else is meaningful about an app that was never reached.
+
+        Passing `opened=True` alongside `not_found=True` is a contradiction the
+        caller should never produce, but if it ever does, "we never found it" is
+        the honest cell -- an unearned Passed is the failure mode this report
+        keeps having to design against.
+        """
+        assert (
+            app_execution_verdict(
+                opened=True, odata_denied=True, wrong_app=True, not_found=True
+            )
+            == NOT_FOUND
+        )
+
+    def test_not_found_defaults_off(self):
+        """Existing callers keep their behaviour."""
+        assert (
+            app_execution_verdict(opened=True, odata_denied=False, wrong_app=False)
+            == PASSED
+        )
+
     def test_an_app_whose_odata_calls_were_denied_fails(self):
         """It rendered, but its data calls came back 403 -- it did not run."""
         assert (
@@ -455,7 +614,7 @@ class TestAppExecutionVerdict:
 
 
 class TestTheInputAndTheReportAreOneFormat:
-    """Input and report are the same 22 columns in the same order.
+    """Input and report are the same 23 columns in the same order.
 
     Possible only because the input carries no credentials: while it had
     password columns there was always one column the report had to withhold, and
@@ -490,7 +649,7 @@ class TestTheInputAndTheReportAreOneFormat:
 
         This is the intended recovery for rows whose SU53 evidence was lost --
         it has to happen within hours, before SU53's data ages out, so going
-        back to the original 8,419-row sheet and matching TestIDs by hand is not
+        back to the original full-size sheet and matching TestIDs by hand is not
         a realistic path.
         """
         from fiori.cases import load_cases
@@ -499,19 +658,19 @@ class TestTheInputAndTheReportAreOneFormat:
         writer.add(
             ResultRow(
                 test_id="Test1",
-                user="TEST_USER_1",
+                user="TESTUSER1",
                 url="https://example.invalid/sap/bc/ui2/flp",
                 app_id="F3697",
                 app_name="Manage Direct Activity Allocation",
                 search_name="Manage Direct Activity Allocation",
                 client="200",
-                business_role="Example Business Role",
+                business_role="Credit Controller",
             )
         )
 
         [reloaded] = load_cases(writer.path)
 
-        assert reloaded.user == "TEST_USER_1"
+        assert reloaded.user == "TESTUSER1"
         assert reloaded.app_id == "F3697"
         assert reloaded.search_name == "Manage Direct Activity Allocation"
         assert reloaded.client == "200"
