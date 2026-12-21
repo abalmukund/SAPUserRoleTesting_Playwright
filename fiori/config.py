@@ -241,7 +241,7 @@ class FioriConfig:
     # numbering restarts cleanly at Test1 on every run.
     result_append: bool = field(default_factory=lambda: _env_bool("FIORI_RESULT_APPEND", False))
     # Stamp each run's report with the run time, so a run never overwrites an
-    # earlier one's results: UserRole_Result_20261208-091500.csv.
+    # earlier one's results: UserRole_Result_20260101-090000.csv.
     #
     # The stamp is the run id, which is also the evidence folder's name -- so a
     # report and the evidence behind it carry the same one and can be matched
@@ -333,7 +333,7 @@ class FioriConfig:
     # --------------------------------------------------------------- batching
     # Run the campaign in slices instead of one enormous process.
     #
-    # The matrix this was sized against is 8,419 rows, which is roughly 152
+    # A large matrix -- 10,000 rows, say -- works out at roughly 180
     # hours end to end. One pytest process holding that is a bad bet: a hang, a
     # reboot, or a dropped VPN takes the whole thing, and there is no way to
     # retry part of it. Batches of 100 are about 108 minutes each, and each
@@ -397,6 +397,19 @@ class FioriConfig:
     ui5_timeout: int = field(default_factory=lambda: _env_int("FIORI_UI5_TIMEOUT", 60_000))
     login_timeout: int = field(default_factory=lambda: _env_int("FIORI_LOGIN_TIMEOUT", 120_000))
     webgui_timeout: int = field(default_factory=lambda: _env_int("FIORI_WEBGUI_TIMEOUT", 60_000))
+
+    # Page loads and the navigation a logon submit triggers -- NOT element
+    # waits, which keep the shorter action budget so a missing app is still
+    # detected quickly.
+    #
+    # Playwright gives a navigation the page's action timeout unless told
+    # otherwise, which leaves `goto` on 30s. When a system is under load that,
+    # and not the credentials, is what fails first: the symptoms are
+    # `Page.goto: Timeout 30000ms exceeded` with nothing ever submitted, and a
+    # submit click that landed and is still "waiting for scheduled navigations
+    # to finish". Both read as a login failure and neither is one, so the
+    # navigation budget is kept separate and generous.
+    nav_timeout: int = field(default_factory=lambda: _env_int("FIORI_NAV_TIMEOUT", 90_000))
 
     # Many corporate SAP systems use internal CA certs.
     ignore_https_errors: bool = field(

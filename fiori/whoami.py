@@ -112,7 +112,7 @@ def prime_session(
     is the account logged into Windows:
 
         navigate to the launchpad, then check      -> WINUSER  (wrong user)
-        prime with Basic, then navigate, then check -> TEST_APP_USER (correct)
+        prime with Basic, then navigate, then check -> TEST_PCA (correct)
 
     Why: the launchpad URL answers a browser navigation with an SSO challenge
     that Chromium satisfies using the machine's Windows account, and that

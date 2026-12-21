@@ -54,7 +54,7 @@ def _no_ambient_credentials(monkeypatch):
 def case(**kwargs) -> RoleCase:
     base = dict(
         test_id="Test1",
-        user="TEST_USER_1",
+        user="TESTUSER1",
         url="https://example.invalid/sap/bc/ui2/flp",
         row_number=2,
     )
@@ -74,7 +74,7 @@ LEGACY = case(password="sheet-pw", super_user="SHEET_SUPER", super_password="she
 def test_the_sheet_wins_where_it_has_a_value():
     """Mid-migration behaviour.
 
-    An 8,419-row sheet cannot be emptied atomically, so a row that still names
+    A long sheet cannot be emptied atomically, so a row that still names
     a password must keep using it. Reversing this would let one env var
     override a row that deliberately names a different password.
     """
@@ -125,7 +125,7 @@ def test_a_missing_password_is_reported_per_user():
 
     assert gaps == {TEST_PASSWORD}
     [problem] = creds.describe_gaps([CLEAN])
-    assert "TEST_USER_1" in problem
+    assert "TESTUSER1" in problem
     assert "FIORI_DEFAULT_TEST_PASSWORD" in problem
 
 
@@ -145,7 +145,7 @@ def test_a_super_user_with_no_password_is_not_reported_as_a_missing_user():
     diagnostic user" there sends the reader to look for a user ID that is
     already set, and the real fix -- one password -- goes unfound.
     """
-    creds = Credentials(test_password="pw", super_user="TEST_DIAG")
+    creds = Credentials(test_password="pw", super_user="SUPERUSR")
     [problem] = creds.describe_gaps([CLEAN])
 
     assert "no diagnostic user password" in problem
@@ -177,9 +177,9 @@ def test_no_cases_need_nothing():
 
 
 def test_many_users_without_a_password_are_summarised():
-    """The message has to stay readable at 8,419 rows."""
+    """The message has to stay readable at thousands of rows."""
     creds = Credentials(super_user="S", super_password="sp")
-    cases = [case(test_id=f"Test{i}", user=f"TEST_USER_{i}") for i in range(20)]
+    cases = [case(test_id=f"Test{i}", user=f"TESTUSER{i}") for i in range(20)]
     [problem] = creds.describe_gaps(cases)
     assert "20 test user(s)" in problem
     assert "+12 more" in problem
@@ -368,14 +368,14 @@ def test_a_sheet_with_no_credential_columns_loads(tmp_path):
     sheet = tmp_path / "input.csv"
     sheet.write_text(
         "TestID,TestRun,Test User ID,Business role,URL,Fiori App ID,Fiori App Name\n"
-        "Test1,Y,TEST_USER_1,Example Business Role,https://example.invalid/flp,F3697,"
+        "Test1,Y,TESTUSER1,Credit Controller,https://example.invalid/flp,F3697,"
         "Manage Direct Activity Allocation\n",
         encoding="utf-8",
     )
 
     [loaded] = load_cases(sheet)
 
-    assert loaded.user == "TEST_USER_1"
+    assert loaded.user == "TESTUSER1"
     assert loaded.password == ""
     assert loaded.super_user == ""
 

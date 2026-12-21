@@ -232,7 +232,7 @@ def parse_gateway_rows(text: str) -> list[dict]:
 START_PAGE_MARKERS = ("SAP GUI for HTML", "SAP NetWeaver")
 
 # The GUI's own system-information block, which names the running transaction:
-#     System  EXA (200)  /  Client  200  /  User  TEST_DIAG
+#     System  EXA (200)  /  Client  200  /  User  SUPERUSR
 #     Screen  SAPLSLVC_FULLSCREEN/0500  /  Transaction  SU53
 #
 # Anchored on the preceding `Screen <program>/<dynpro>` rather than on the word
@@ -275,7 +275,7 @@ def looks_like_start_page(text: str) -> bool:
 # real SU53 capture, the last row's cells came out as:
 #
 #     ... '/UIF/CHTY', 'Save', 'Emphasized', 'Cancel', 'System', 'EXA (200)',
-#         'Client', '200', ... 'User', 'TEST_DIAG', ...
+#         'Client', '200', ... 'User', 'SUPERUSR', ...
 #
 # The verdict and object survived, because they are read from before the
 # junk -- but the evidence for that row showed the *diagnostic* user's name,
@@ -347,6 +347,24 @@ SU53_FAILURE_CODES = (4, 12)
 _SU53_CODE_CELL = re.compile(r"\d{1,2}")
 
 
+def _is_result_text(cell: str) -> bool:
+    """Whether a cell is the row's "Result of Authorization Check" wording."""
+    lowered = cell.strip().lower()
+    return any(
+        phrase in lowered for phrase in (*_FAILURE_PHRASES, *_NO_FAILURE_PHRASES)
+    )
+
+
+def _is_prose(cell: str) -> bool:
+    """Whether a cell reads as a sentence rather than a code or identifier.
+
+    Deliberately crude: it is the fallback for result wordings no phrase list
+    knows. Field names and values (`ACTVT`, `03`, `RFCDEST`) have no space, so
+    they do not qualify.
+    """
+    return " " in cell.strip() and any(character.isalpha() for character in cell)
+
+
 def su53_return_code(cells: list[str]) -> int | None:
     """The `INT4` return code of one ALV row, or None if the column is absent.
 
@@ -355,15 +373,43 @@ def su53_return_code(cells: list[str]) -> int | None:
     Application Name are blank has fewer cells than one where they are filled,
     so a fixed index reads a different column from row to row.
 
-    The scan stops at the result text -- the first cell that reads as prose --
-    so a *field value* can never be mistaken for a return code. Those sit after
-    the verdict, and `12` is a perfectly ordinary field value.
+    The scan stops at the result text so a *field value* can never be mistaken
+    for a return code. Those sit after the verdict, and `12` is a perfectly
+    ordinary field value.
+
+    The result text is identified by the known result PHRASES, not by "the first
+    cell that reads like prose". That earlier heuristic -- any cell with a space
+    and a letter -- aborted the scan on the *Application Name* column, which is
+    prose too ("SAP Gateway: Service Groups Metadata"). So every row naming an
+    application yielded no code, while bare shell rows worked, and those are
+    exactly the wrong way round: the rows that name a service are the per-app
+    denials worth reporting. In one observed case a row's
+    `S_SERVICE` code 4 -- the OData service that returned 403 -- came back as
+    None and the `Auth Error Code` cell read `N/A`.
+
+    That also mattered to the verdict, not just the code: with no code,
+    `su53_row_failed` falls back to phrase matching, which counts a 16 or a 24
+    as a denial when neither is one.
+
+    What anchors the scan is the ALV's column ORDER: `INT4` is always the cell
+    immediately before "Result of Authorization Check". So the code is the
+    integer whose NEXT cell is the verdict, which neither a field value (its
+    neighbour is another field name) nor a numeric Application Name can satisfy.
+
+    Known phrases are tried first and any prose second, because the wording is
+    open-ended -- return code 16 reads "No profile entered in user master
+    record", which is in neither phrase list, and anchoring only on the known
+    wordings walked straight past it into the field values and returned 1.
     """
-    for cell in cells[2:]:  # past the date and time
-        if _SU53_CODE_CELL.fullmatch(cell):
-            return int(cell)
-        if " " in cell and any(character.isalpha() for character in cell):
-            return None  # reached the result text with no code before it
+    body = cells[2:]  # past the date and time
+
+    def followed_by(index: int, predicate) -> bool:
+        return index + 1 < len(body) and predicate(body[index + 1])
+
+    for test in (_is_result_text, _is_prose):
+        for index, cell in enumerate(body):
+            if _SU53_CODE_CELL.fullmatch(cell) and followed_by(index, test):
+                return int(cell)
     return None
 
 

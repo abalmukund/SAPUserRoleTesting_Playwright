@@ -65,6 +65,7 @@ from fiori.result_csv import (
     SS_LOGIN,
     ResultRow,
     app_execution_verdict,
+    auth_error_code,
 )
 from fiori.sessions import launchpad_session, webgui_session
 
@@ -98,7 +99,7 @@ HELD_BACK = [case for case in ALL_CASES if not case.should_run]
 #   FIORI_USERS       which test users -- the parallel runner's partition axis
 #   FIORI_BATCH_SIZE  which slice of what is left -- the batch runner's
 #
-# Users first, so a worker can be both partitioned and batched: "TEST_USER_33's
+# Users first, so a worker can be both partitioned and batched: "TESTUSER33's
 # rows, in batches of 100". An error in either must surface as a collection
 # error rather than a quietly empty run.
 if not CASES_PROBLEM:
@@ -143,6 +144,11 @@ class UserPhase:
     login_screenshot: Path | None = None
     attempt: AppOpenAttempt | None = None
     window: TimeWindow | None = None
+    # When this row started, recorded before the logon is attempted. `window` is
+    # only opened once login succeeds, so on a failed logon this is the only
+    # thing that can date the row -- and the Gateway log is read for those rows
+    # too, so it needs a window to ask about. See `_diagnostic_window`.
+    started_at: datetime | None = None
     app_screenshot: Path | None = None
     network: dict[str, Any] = field(default_factory=dict)
     about: AboutInfo | None = None
@@ -167,11 +173,17 @@ def test_user_role_authorization(
         # sheet that produced it: a failure can be diagnosed, and a filtered
         # report re-run, without going back to the input file.
         #
-        # `search_name` is recorded raw -- blank when the row left it blank,
-        # rather than falling back to `case.target` like `app_name` does above.
-        # The blank IS the finding: it means the app was located by its name,
-        # which is how a row ends up testing a different app of a similar name.
-        search_name=case.search_name,
+        # `search_name` records the term ACTUALLY TYPED, not the input cell.
+        # On a row that left SearchAppName blank this is the app name with every
+        # " - " replaced by a space (see `cases.normalised_search_name`); on a
+        # row that filled it, it is that value verbatim.
+        #
+        # It used to be echoed raw, so a blank cell meant "located by app name"
+        # and the reader had to re-derive the typed term to understand an
+        # app_not_found. Writing the resolved value makes the column answer the
+        # question it is named for -- what was searched for at runtime -- for
+        # every row rather than only the ones that pre-filled it.
+        search_name=case.search_term,
         client=case.client,
         # TestRun is deliberately NOT copied from the input row. It is left at
         # "Y", because a reported row is by definition one that ran -- and a
@@ -199,63 +211,150 @@ def test_user_role_authorization(
         "input_row": case.row_number,
     })
 
+    # Constructed here rather than inside _run_as_test_user so that a crash
+    # part way through that function still leaves this one holding whatever it
+    # managed to establish. Without it, an exception after a successful login
+    # propagated out with the phase object still local to the callee, and the
+    # `finally` below wrote Login_Check at its "Not Executed" default for a row
+    # whose login demonstrably worked.
+    phase = UserPhase()
+
+    # Raised by the test-user phase, re-raised after the diagnostics have run.
+    # Holding it rather than letting it propagate is what keeps the Gateway log
+    # readable on a row that died mid-way -- 11 rows of the last campaign.
+    case_error: BaseException | None = None
+
     try:
-        phase = _run_as_test_user(
-            case, browser, fiori_config, evidence, credentials
-        )
-        evidence.record("login_ok", phase.login_ok)
-
-        if not phase.login_ok:
-            # Login failed, so nothing downstream ran. Matches the sample
-            # report: every later column stays "Not Executed".
-            row.login_check = FAILED
-            row.login_ss = result_writer.cite_screenshot(
-                phase.login_screenshot, SS_LOGIN, case.test_id
+        try:
+            _run_as_test_user(
+                case, browser, fiori_config, evidence, credentials, phase
             )
-            evidence.record("login_error", phase.login_error)
-            pytest.fail(
-                f"{case.user} could not log in to {case.launchpad_url}, so no "
-                f"authorization evidence could be collected.\n{phase.login_error}\n"
-                f"Evidence: {evidence.dir}"
+            evidence.record("login_ok", phase.login_ok)
+
+            if phase.login_ok:
+                row.login_check = PASSED
+                odata_403s = phase.network.get("odata_auth_failures", [])
+
+                # Was it the declared app, and did it run? Two columns, because
+                # the two questions need different people to act on them: a
+                # wrong app is a defect in the input row, a denied app is a
+                # role problem.
+                _fill_app_id_column(row, case, phase, fiori_config, result_writer)
+
+                # An App ID mismatch counts against this column only in strict
+                # mode, which is why this asks `_app_identity_failed` rather
+                # than reading the column it just filled. The two say different
+                # things on purpose: the App ID column always reports what About
+                # saw, while this column follows FIORI_ASSERT_APP_ID. Reading
+                # `row.app_id_check` here instead failed `Fiori_App_execution`
+                # on a notify-only run -- the one column the notify-only setting
+                # exists to leave alone.
+                row.app_execution = app_execution_verdict(
+                    opened=phase.attempt.outcome == OPENED,
+                    odata_denied=bool(odata_403s),
+                    wrong_app=_app_identity_failed(case, phase, fiori_config),
+                    # Reports "Not Found" rather than "Failed": the app was
+                    # never located, so there was no app to run or deny.
+                    not_found=_app_not_found(phase.attempt),
+                )
+                # Screenshot on anything that is not a pass -- Failed AND
+                # Not Found. For a Not Found row it shows the search results
+                # the launchpad actually returned, which is what tells you
+                # whether the term was wrong or the app is genuinely unassigned.
+                if row.app_execution != PASSED:
+                    row.app_ss = result_writer.cite_screenshot(
+                        phase.app_screenshot, SS_APP, case.test_id
+                    )
+            else:
+                # The logon failed. Every column the test-user session would
+                # have filled stays Not Executed -- but the diagnostics below
+                # still run, because the Gateway log does not depend on this
+                # user having got in.
+                row.login_check = FAILED
+                row.login_ss = result_writer.cite_screenshot(
+                    phase.login_screenshot, SS_LOGIN, case.test_id
+                )
+                evidence.record("login_error", phase.login_error)
+        except Exception as exc:  # noqa: BLE001
+            # Deliberately broad, and deliberately not re-raised here. Whatever
+            # went wrong, the Gateway log for this row's window is still
+            # readable and is still wanted; the error is re-raised below, once
+            # the diagnostics and the row have been recorded, so pytest still
+            # reports the row as failed with this traceback.
+            #
+            # `Exception`, not `BaseException`, and that matters in both
+            # directions. pytest's own `fail`/`skip` derive from BaseException
+            # precisely so they are not caught like this, so they still cut
+            # straight out -- which is why the login-failure `pytest.fail` is
+            # placed AFTER the diagnostics below rather than here. KeyboardInterrupt
+            # also still stops the run immediately, as it should.
+            case_error = exc
+            evidence.step(
+                "ERROR in the test-user phase; collecting diagnostics anyway "
+                "before reporting it",
+                error=str(exc)[:300],
             )
 
-        row.login_check = PASSED
-        odata_403s = phase.network.get("odata_auth_failures", [])
-
-        # Was it the declared app, and did it run? Two columns, because the two
-        # questions need different people to act on them: a wrong app is a
-        # defect in the input row, a denied app is a role problem.
-        _fill_app_id_column(row, case, phase, fiori_config, result_writer)
-
-        # An App ID mismatch counts against this column only in strict mode,
-        # which is why this asks `_app_identity_failed` rather than reading the
-        # column it just filled. The two say different things on purpose: the
-        # App ID column always reports what About saw, while this column follows
-        # FIORI_ASSERT_APP_ID. Reading `row.app_id_check` here instead failed
-        # `Fiori_App_execution` on a notify-only run -- the one column the
-        # notify-only setting exists to leave alone.
-        row.app_execution = app_execution_verdict(
-            opened=phase.attempt.outcome == OPENED,
-            odata_denied=bool(odata_403s),
-            wrong_app=_app_identity_failed(case, phase, fiori_config),
-        )
-        if row.app_execution != PASSED:
-            row.app_ss = result_writer.cite_screenshot(
-                phase.app_screenshot, SS_APP, case.test_id
+        # ----------------------------------------------- gated diagnostics
+        # Both the SU53 and the Gateway check are gated now -- see
+        # `_diagnostics_apply`. A failed logon or an app that was never found
+        # skips the super-user phase entirely, which is also the expensive part
+        # of a row: two logons, two transactions and a logout.
+        if _diagnostics_apply(phase):
+            su53_result, gateway_result = _run_as_super_user(
+                case,
+                browser,
+                fiori_config,
+                evidence,
+                _diagnostic_window(phase),
+                credentials,
             )
-
-        su53_result, gateway_result = _run_as_super_user(
-            case, browser, fiori_config, evidence, phase.window, credentials
-        )
-
-        _fill_diagnostic_columns(
-            row, su53_result, gateway_result, evidence, result_writer, case.test_id
-        )
+            _fill_diagnostic_columns(
+                row,
+                su53_result,
+                gateway_result,
+                evidence,
+                result_writer,
+                case.test_id,
+                ran_auth_check=_ran_auth_check(phase.attempt),
+            )
+        else:
+            # Default-constructed results, so the evidence manifest still
+            # records the two keys with `transaction_opened` false rather than
+            # dropping them -- a reader can then tell "not attempted" from
+            # "attempted and found nothing", which a missing key cannot.
+            su53_result = su53.Su53Result(user=case.user)
+            # No `user` field on this one -- the Gateway log is system-wide and
+            # records which users it saw rather than being scoped to one.
+            gateway_result = gateway_log.GatewayLogResult()
+            row.auth_check = NOT_EXECUTED
+            row.gateway_check = NOT_EXECUTED
+            evidence.step(
+                "SU53 and Gateway checks skipped: "
+                + (
+                    "the logon failed"
+                    if not phase.login_ok
+                    else "the app was never found, so nothing server-side was "
+                         "asked about it"
+                )
+                + " -- both columns are Not Executed"
+            )
 
         evidence.record("time_window", phase.window)
         evidence.record("network", phase.network)
         evidence.record("su53", su53_result)
         evidence.record("gateway_log", gateway_result)
+
+        if case_error is not None:
+            raise case_error
+        if not phase.login_ok:
+            pytest.fail(
+                f"{case.user} could not log in to {case.launchpad_url}, so no "
+                f"authorization evidence could be collected. The SU53 and "
+                f"Gateway checks were skipped for this row and both columns "
+                f"read Not Executed.\n{phase.login_error}\n"
+                f"Evidence: {evidence.dir}"
+            )
 
         # Notifies on a wrong app; only fails the row if FIORI_ASSERT_APP_ID
         # is set. Runs before the authorization assertions either way, so that
@@ -267,6 +366,13 @@ def test_user_role_authorization(
             case, phase.attempt, phase.network, su53_result, fiori_config, evidence
         )
     finally:
+        # A crash between a successful login and the first assertion must not
+        # cost the row the one step it did complete. This only ever promotes
+        # the default: it cannot overwrite the Failed set deliberately above,
+        # nor the Passed set on the normal path, because both leave this cell
+        # something other than NOT_EXECUTED.
+        if phase.login_ok and row.login_check == NOT_EXECUTED:
+            row.login_check = PASSED
         evidence.record("result_row", row.to_csv_dict())
         result_writer.add(row)
         manifest = evidence.write_manifest()
@@ -291,7 +397,7 @@ def _open_app(launchpad, case, evidence):
         return launchpad.attempt_open(tile=case.tile)
 
     attempt = launchpad.attempt_open_via_app_finder(
-        case.search_term, case.app_name, case.search_name
+        case.search_term, *case.match_names
     )
     if attempt.outcome == NAV_FAILED:
         # The App Finder itself was unavailable, which says nothing about the
@@ -301,7 +407,7 @@ def _open_app(launchpad, case, evidence):
             detail=attempt.detail[:200],
         )
         fallback = launchpad.attempt_open_by_search(
-            case.search_term, case.app_name, case.search_name
+            case.search_term, *case.match_names
         )
         if fallback.outcome != NAV_FAILED:
             return fallback
@@ -356,18 +462,25 @@ def _verify_app_identity(page, case, config, evidence) -> tuple[AboutInfo | None
     return about, (shots[0] if shots else None)
 
 
-def _run_as_test_user(case, browser, config, evidence, credentials) -> UserPhase:
+def _run_as_test_user(
+    case, browser, config, evidence, credentials, phase=None
+) -> UserPhase:
     """Steps 1-3: log in as the test user, open the app, log out.
 
     The password comes from `credentials`, not from `case`: the sheet no longer
     has to carry one. `credentials.password_for` still prefers a sheet value
     where there is one -- see fiori/credentials.py for why that order.
     """
-    phase = UserPhase()
+    # The caller owns this object where it passed one in, so that a later
+    # exception out of this function does not take the phase with it.
+    phase = UserPhase() if phase is None else phase
     # Floor for the SU53 window. Nothing this case did can predate the moment
     # its own session was opened, and without that floor the backward pad
     # reaches into the previous case -- see TimeWindow.padded.
     case_started_at = datetime.now().astimezone()
+    # Published on the phase so the caller can still date this row if the logon
+    # fails: the Gateway log is read in that case too.
+    phase.started_at = case_started_at
     evidence.step("logging in as test user", user=case.user, url=case.launchpad_url)
 
     with launchpad_session(
@@ -383,6 +496,10 @@ def _run_as_test_user(case, browser, config, evidence, credentials) -> UserPhase
         try:
             session.login()
             phase.login_ok = True
+            # Recorded the moment it becomes true, not once this function
+            # returns: an exception later in it must not cost the manifest a
+            # fact that was already established.
+            evidence.record("login_ok", True)
             phase.verified_user = session.verified_user
             if session.verification_warning:
                 evidence.step(f"WARNING: {session.verification_warning}")
@@ -460,12 +577,38 @@ def _run_as_test_user(case, browser, config, evidence, credentials) -> UserPhase
     return phase
 
 
+def _diagnostic_window(phase) -> TimeWindow:
+    """A closed window to ask the Gateway log about, for any row at all.
+
+    Normally `phase.window` -- the interval around the app-open step, which is
+    the only part of the row SU53 should answer for.
+
+    Where that was never opened -- a failed logon, or a crash before the app
+    step -- the window spans from when the row started until now. The Gateway
+    log is still read for those rows, and a row with no window cannot be asked
+    about at all. A logon that fails against the launchpad can itself produce
+    Gateway entries, so this is not an empty gesture.
+    """
+    if phase.window is not None:
+        if phase.window.ended_at is None:
+            phase.window.close()
+        return phase.window
+    started = phase.started_at or datetime.now().astimezone()
+    return TimeWindow(started_at=started, not_before=started).close()
+
+
 def _run_as_super_user(case, browser, config, evidence, window, credentials):
     """Steps 4-7: log in as the super user, capture SU53 and the Gateway log.
 
     The diagnostic user is the same for every row of a campaign, so it normally
-    comes from FIORI_SUPER_USER / FIORI_SUPER_PASSWORD rather than from 8,419
+    comes from FIORI_SUPER_USER / FIORI_SUPER_PASSWORD rather than from thousands of
     repetitions of itself in the sheet.
+
+    Called only when `_diagnostics_apply` says so, so both captures always run
+    together. There used to be a `capture_su53=False` mode for a row whose test
+    user never logged in -- it read the Gateway log and skipped SU53. The 17/12
+    rules skip BOTH on a failed logon, so that mode became unreachable and is
+    gone rather than left looking like live policy.
     """
     super_user = credentials.super_user_for(case)
     evidence.step("logging in as super user", user=super_user)
@@ -505,16 +648,29 @@ def _fill_app_id_column(row, case, phase, config, writer):
         Failed        About names a different app -- the wrong app was tested
         Not Executed  the check could not run at all
 
-    `Not Executed` covers four causes, none of them a finding about this user's
-    roles: the reader was switched off, nothing opened so there was nothing to
-    identify, the row declares no App ID, or the dialog could not be read.
-    Reporting any of those as `Failed` would send somebody hunting for a role
-    problem that does not exist.
+    As of 17/12 the rule is: **if the app opened, this check is answered.** An
+    app that opened and would not tell us what it is reports `Failed`, with a
+    screenshot, rather than `Not Executed` -- because something is stopping the
+    check from running and a screenshot is how it gets diagnosed. A pop-up
+    sitting over the shell is a known cause, and `read_about` now tries to clear
+    one before giving up (see `fiori.about_dialog.dismiss_blocking_dialog`).
+
+    `Not Executed` is left for the cases where no verdict is POSSIBLE and
+    nothing is wrong with the app:
+
+        reader switched off      FIORI_READ_ABOUT=false; this is a config choice
+        the app did not open     rule 3 -- there is nothing to identify
+        no App ID declared       the input row names nothing to compare against
+
+    That last one is an input gap, not an app defect. Reporting it `Failed`
+    would send somebody hunting a role problem on a row that never asked a
+    question.
     """
+    reached = phase.attempt is not None and phase.attempt.reached_app
     state = identity_state(
         declared=case.app_id,
         about=phase.about,
-        reached_app=phase.attempt is not None and phase.attempt.reached_app,
+        reached_app=reached,
     )
 
     if state == CONFIRMED:
@@ -526,18 +682,122 @@ def _fill_app_id_column(row, case, phase, config, writer):
         row.app_id_ss = writer.cite_screenshot(
             phase.about_screenshot, SS_APP_ID, case.test_id
         )
-    else:
+    elif not reached or phase.about is None or not case.app_id:
         row.app_id_check = NOT_EXECUTED
+    else:
+        # The app opened, an App ID was declared, the reader ran -- and the
+        # dialog still named nothing. Rule 4: that is a Failed.
+        row.app_id_check = FAILED
+        # Prefer the About screenshot; fall back to the app itself, because the
+        # usual reason there is no About shot is that the dialog never opened --
+        # and then the app screenshot is the one that shows what blocked it.
+        row.app_id_ss = writer.cite_screenshot(
+            phase.about_screenshot or phase.app_screenshot, SS_APP_ID, case.test_id
+        )
 
 
-def _fill_diagnostic_columns(row, su53_result, gateway_result, evidence, writer, test_id):
+def _app_not_found(attempt) -> bool:
+    """Whether the app was never located -- no tile, no App Finder result.
+
+    `NO_AUTH_CHECK_OUTCOMES` is exactly (tile_missing, app_not_found), so this
+    reads it rather than restating the pair and letting the two drift.
+    """
+    return attempt is not None and attempt.outcome in NO_AUTH_CHECK_OUTCOMES
+
+
+def _diagnostics_apply(phase) -> bool:
+    """Whether the SU53 and Gateway checks run for this row at all.
+
+    The rule:
+
+        login failed            neither runs -- there is no session to have
+                                produced anything
+        app not found           neither runs -- the app was never started, so
+                                nothing server-side was asked about it
+        app opened              both run
+        unable to open the app  both run -- navigation reached the backend, and
+                                whatever stopped it may be exactly what SU53 or
+                                the Gateway log has recorded
+
+    This supersedes an earlier rule that read the Gateway log on every row
+    including failed logons. That rule was right about the mechanics -- the
+    Gateway log is system-wide and selected by time window, so it can be read
+    without the test user's session -- but it produced a `Passed` on rows where
+    nothing about this row had been exercised, which is the unearned cell this
+    report keeps trying to avoid.
+
+    Skipping it also skips the whole super-user phase for those rows, which is
+    the expensive part: two logons, two transactions and a logout each.
+    """
+    if not phase.login_ok:
+        return False
+    if phase.attempt is None:
+        return False
+    return not _app_not_found(phase.attempt)
+
+
+def _ran_auth_check(attempt) -> bool:
+    """Whether `Authorisation check` can be judged for this attempt.
+
+    As of 17/12 the app must have opened OR have failed to open:
+
+        opened              judged
+        opened_with_error   judged -- the app launched and rendered; the error
+                            it then showed may itself BE the denial, which makes
+                            this the likeliest place in the suite to find one
+        nav_failed          judged -- navigation reached the app's own intent,
+                            so the server did run checks for it
+        tile_missing        Not Executed -- the app was never started
+        app_not_found       Not Executed -- likewise
+
+    `nav_failed` moved back in, and the evidence says it belongs there: in one
+    large campaign every nav_failed row had reached its declared
+    app's own intent hash with UI5 reporting ready/idle. They were not rows
+    where nothing happened; they were rows where the container assertion looked
+    at the wrong element. Calling those `Not Executed` discarded an
+    authorization result that had genuinely been exercised.
+
+    That makes this exactly `AppOpenAttempt.ran_authorization_check`, and it is
+    written in terms of that property so the two cannot drift.
+    """
+    return attempt is not None and attempt.ran_authorization_check
+
+
+def _fill_diagnostic_columns(
+    row,
+    su53_result,
+    gateway_result,
+    evidence,
+    writer,
+    test_id,
+    ran_auth_check=True,
+):
     """Set the SU53 and Gateway columns from what was actually observed.
 
     "Not Executed" is used where the result cannot be attributed to this user --
     an unfiltered screen lists everyone's entries, so neither a hit nor a miss
     means anything, and reporting either would be a lie.
+
+    `ran_auth_check` is the same idea one step earlier -- see `_ran_auth_check`.
+    When the app did not open, the server had no chance to log an authorization
+    failure, so an empty SU53 is not evidence that the user was authorized. It
+    is evidence of nothing. Reporting `Passed` there was the single most
+    misleading cell in this report: on the first campaign it put `Passed` on
+    58% of rows whose app had not opened at all.
+
+    Note what that gate does NOT do: it never suppresses a denial SU53 actually
+    recorded for an app that opened. `opened_with_error` is judged, so the app
+    that launched and then showed an authorization error reports `Failed` with
+    its code through the ordinary path below -- no special case needed.
     """
-    if not su53_result.user_filter_applied:
+    if not ran_auth_check:
+        row.auth_check = NOT_EXECUTED
+        evidence.step(
+            "'Authorisation check' is Not Executed -- the app did not open, "
+            "so no authorization check could run server-side and an empty SU53 "
+            "says nothing about this user's roles"
+        )
+    elif not su53_result.user_filter_applied:
         row.auth_check = NOT_EXECUTED
         evidence.step(
             "WARNING: 'Authorisation check' is Not Executed -- "
@@ -547,6 +807,16 @@ def _fill_diagnostic_columns(row, su53_result, gateway_result, evidence, writer,
         row.auth_check = FAILED
         row.auth_ss = writer.cite_screenshot(
             evidence.dir / f"{SU53_SHOT}.png", SS_AUTH, test_id
+        )
+        # Set only on this branch. A code beside anything other than a Failed
+        # would be read as a denial that the verdict column does not report --
+        # and `Not Executed` above means SU53 was never attributable to this
+        # user, so any code on screen belongs to somebody else's row.
+        row.auth_error_code = auth_error_code(su53_result.failure_codes_in_window)
+        evidence.step(
+            f"'Authorisation check' is Failed, INT4 code(s) "
+            f"{row.auth_error_code}, object(s) "
+            f"{su53_result.failing_objects_in_window[:5] or '(not named)'}"
         )
     else:
         row.auth_check = PASSED
@@ -612,9 +882,10 @@ def _report_app_identity(case, phase, config, evidence):
       finding and is asserted separately.
     * **No App ID declared.** Nothing to check against. The observed id is
       recorded anyway, which is the cheapest way to fill the column in.
-    * **About unreadable.** The check did not run -- never silently treated as
-      a match, because an unverified app and a confirmed one must not produce
-      the same report.
+    * **About unreadable.** Reported `Failed` with a screenshot -- never
+      silently treated as a match, because an unverified app and a confirmed one
+      must not produce the same report. An app that opened and would not say
+      what it is has something to look at, which is what the screenshot is for.
     * **About names a different app.** Notified, and failed only in strict mode.
     """
     about = phase.about
@@ -632,8 +903,8 @@ def _report_app_identity(case, phase, config, evidence):
         evidence.step(
             f"WARNING: could not confirm this is {case.app_id} -- "
             f"{about.describe(case.app_id)}. 'Fiori_App_ID_executed' is "
-            "Not Executed, and the authorization result below is about whatever "
-            "app the name resolved to."
+            "Failed, with a screenshot, and the authorization result below is "
+            "about whatever app the name resolved to."
         )
         return
 

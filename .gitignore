@@ -4,9 +4,20 @@
 
 # Your real input sheet: it names real test accounts and real hosts, which is
 # exactly what must not be committed. The example stays tracked.
+#
+# The .txt is for the TestID lists a re-run is built from: short, easy to
+# overlook, and every line of one is a TestID from a real matrix.
 Input/*.csv
 Input/*.xlsx
+Input/*.txt
 !Input/UserRole_Input.example.csv
+
+# Editor and shell backups. A backup is a whole copy of a source file, so a
+# stale one republishes whatever has since been scrubbed out of the live file.
+# These were committed once by a `git add -A` before this rule existed.
+*.bak
+*.bak-*
+*.orig
 
 # Results. The sample is the column-layout contract and stays tracked;
 # everything a run produces does not.

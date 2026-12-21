@@ -311,7 +311,7 @@ def main() -> int:
         return 0
 
     # Grouped, with a per-file cap. Printed flat, this reported 17,822 lines on
-    # the working copy of an 8,419-row campaign -- every one of them a real URL
+    # the working copy of a large campaign -- every one of them a real URL
     # in a data file that is *supposed* to hold real URLs. A list that long says
     # nothing a reader can act on, and the useful statement is per file: which
     # files hold real data, what kind, and how much.

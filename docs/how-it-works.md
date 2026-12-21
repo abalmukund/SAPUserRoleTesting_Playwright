@@ -97,7 +97,7 @@ is now *retried*, `FIORI_SU53_FILTER_ATTEMPTS` times (default 3):
 
 This is worth retrying rather than accepting because the loss is permanent. An
 unfiltered SU53 is reported `Not Executed`, so at 5% one row in twenty loses
-its authorization evidence — on a sheet of 8,419 rows that is about 420 of them
+its authorization evidence — on a sheet of 10,000 rows that is about 500 of them
 — and SU53's own data ages
 out within hours, so re-running the row is the only recovery. Catching it inside
 the run costs a few seconds; catching it afterwards is not possible.
@@ -136,14 +136,35 @@ record"**, neither of which contains the word *failed*. A screen listing 26
 failures was classified as reporting none at all until those phrases were added.
 If you meet another wording, add it to `_FAILURE_PHRASES` and give it a test.
 
-### /IWFND/ERROR_LOG has no selection screen at all
+### /IWFND/ERROR_LOG opens with no selection screen — you have to ask for one
 
 It opens directly onto an ALV grid with Date, Time and User as columns and no
 input fields anywhere. An earlier version tried to fill in user and date filters
-and found nothing to fill, which is why the Gateway column also read
-`Not Executed`.
+on arrival, found nothing to fill, and reported `Not Executed`.
 
-So the grid is **read and filtered in Python** instead
+There *is* a selection screen; it is just not where you arrive. A **`Re-Select`**
+button in the ALV toolbar reopens "Select Error Log Entries", which defaults to
+today and all users and carries the fields that matter:
+
+| field | what it is |
+| --- | --- |
+| `IP_USER` | user name |
+| `IP_FDAT` / `IP_TDAT` | date from / to |
+| `IP_FTIM` / `IP_TTIM` | time from / to |
+
+Those are ABAP field names, not labels, and they are the names to address the
+fields by — see *Dynpro labels are not text* below. The suite fills them in per
+row, so the grid it then reads is already narrowed to one user and one time
+window. That matters mostly for **evidence**: a failure screenshot of a filtered
+log shows the user under test, instead of every user's traffic with the relevant
+line somewhere in it.
+
+If `IP_USER` is not on the screen — a different release, a different language —
+the selection is **cancelled rather than submitted**, so an unrecognised screen
+degrades to the behaviour below instead of filtering on the wrong field. The
+report records which of the two happened.
+
+The grid is **also read and filtered in Python**
 ([`parse_gateway_rows`](../fiori/sap_parse.py)). Rows arrive preceded by an
 accessibility hint, with cells separated by tabs and newlines:
 

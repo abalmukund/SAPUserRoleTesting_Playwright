@@ -28,6 +28,28 @@ literally:
     Fiori_App_ID_executed  was the app that opened the one `Fiori App ID` names
     Fiori_gateway_errorlog were there Gateway error-log entries in the window
     Authorisation check    did SU53 record a failed authorization check
+    Auth Error Code        the SU53 `INT4` return code behind that failure
+
+`Auth Error Code` is the one column here that is not a verdict but a *value*,
+and it exists because "Failed" alone does not tell you what to do next. The
+`INT4` return code does:
+
+    4   the user has the authorization object, but not the required field
+        values -- a role needs widening
+    12  the object is not in the user's master record at all -- a role is
+        missing outright
+
+Those are the two codes `SU53_FAILURE_CODES` counts as denials, so they are the
+only ones that can appear on a Failed row. More than one distinct code in the
+window is written semicolon-separated, lowest first (`4;12`), because a row can
+record several failed checks and collapsing them to one would discard evidence.
+
+Three states, all meaningful and all different:
+
+    (blank)  no failure was recorded, so there is no code to report
+    4 / 12   the return code SU53 showed
+    N/A      a failure WAS recorded but the screen had no INT4 column to read
+             it from -- see AUTH_CODE_NONE
 
 `Fiori_App_ID_executed` exists because apps are located by *name*
 (`SearchAppName`), so nothing otherwise ties the run to the declared ID: a name
@@ -83,6 +105,7 @@ from __future__ import annotations
 import csv
 import os
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -126,12 +149,40 @@ RESULT_COLUMNS = (
     "Fiori Gateway Error SS",
     "Authorisation check",
     "Auth Error SS",
+    # The SU53 `INT4` return code behind a failed authorization check -- 4 (has
+    # the object, not the required field values) or 12 (object not in the user's
+    # master record). Populated only when `Authorisation check` is Failed; see
+    # `AUTH_CODE_NONE` for the one case where a failure carries no code.
+    "Auth Error Code",
 )
 
 PASSED = "Passed"
 FAILED = "Failed"
 NOT_EXECUTED = "Not Executed"
 NA = "N/A"
+
+# `Fiori_App_execution` only. The app was never started, because no tile and no
+# App Finder result matched the search term.
+#
+# A fourth value rather than reusing Failed, because the two call for different
+# people: "Not Found" is usually the app NAME, which is a defect in the input
+# row, while Failed means a real app was reached and would not run. Lumping them
+# together is what made the previous reports unreadable -- 841 Failed rows that
+# were really two unrelated populations.
+#
+# Note it is NOT `Not Executed`: that means "this check could not be run", and
+# this check ran fine. It looked for the app and established it is not there,
+# which is a result.
+NOT_FOUND = "Not Found"
+
+# What `Auth Error Code` says when a failure was recorded but SU53 showed no
+# INT4 column to read it from -- an older, single-screen SU53, where the result
+# wording is all the evidence there is (see fiori/sap_parse.py:su53_row_failed).
+#
+# Deliberately not blank. Blank means "no failure, so no code", and these rows
+# DID fail; writing blank would hide a denial from anyone filtering the sheet by
+# this column.
+AUTH_CODE_NONE = "N/A"
 
 # Date/time format of the report itself, matching the sample: 05.11.2026, 08:05:22.
 REPORT_DATE_FORMAT = "%d.%m.%Y"
@@ -146,13 +197,19 @@ SS_AUTH = "AuthErrorScreenshot"
 
 
 def app_execution_verdict(
-    opened: bool, odata_denied: bool, wrong_app: bool
+    opened: bool, odata_denied: bool, wrong_app: bool, not_found: bool = False
 ) -> str:
     """What `Fiori_App_execution` says: did the row's declared app run cleanly.
 
-    All three inputs have to be false-y for a `Passed`, and each is a different
-    way of not running: the app never opened, it opened but its OData calls came
-    back 403, or what opened was a different app than the row declared.
+    `not_found` wins over everything else and reports `NOT_FOUND`: no tile and
+    no App Finder result matched, so there was never an app to run or deny. It
+    is checked first because the other three are all statements about an app
+    that was reached, and none of them is meaningful about one that was not.
+
+    Otherwise all three inputs have to be false-y for a `Passed`, and each is a
+    different way of not running: the app never opened, it opened but its OData
+    calls came back 403, or what opened was a different app than the row
+    declared.
 
     `wrong_app` is the caller's *verdict*, not the `Fiori_App_ID_executed`
     column -- under the default FIORI_ASSERT_APP_ID=false a mismatch notifies
@@ -161,9 +218,39 @@ def app_execution_verdict(
     once: the test read the column directly and failed this column on a
     notify-only run, which is the one column that setting exists to leave alone.
     """
+    if not_found:
+        return NOT_FOUND
     if opened and not odata_denied and not wrong_app:
         return PASSED
     return FAILED
+
+
+def auth_error_code(codes: Sequence[int]) -> str:
+    """The `Auth Error Code` cell for a row whose authorization check failed.
+
+    Call this ONLY on a Failed row. An empty `codes` here does not mean "no
+    failure" -- it means the screen carried no INT4 column to read one from (an
+    older, single-screen SU53, where `su53_row_failed` falls back to the result
+    wording). That is `AUTH_CODE_NONE`, never blank: blank is this column's
+    "nothing was denied", and these rows were denied.
+
+    Several codes are joined rather than reduced to one. A row can record more
+    than one failed check, and 4 and 12 call for different fixes -- widening a
+    role's field values versus granting the object at all -- so picking either
+    would send somebody to do half the work.
+
+    Semicolon-separated, not comma: a comma would need the cell quoted to
+    survive the CSV, and an unquoted one would split a single cell across two
+    columns and shift every column after it.
+
+    Out here rather than inline in the live test for the same reason
+    `app_execution_verdict` is -- it is a decision about what the sheet says,
+    it is worth pinning offline, and the live file cannot be run without a
+    browser and an SAP system.
+    """
+    if not codes:
+        return AUTH_CODE_NONE
+    return ";".join(str(code) for code in codes)
 
 
 @dataclass
@@ -195,6 +282,10 @@ class ResultRow:
     gateway_ss: str = NA
     auth_check: str = NOT_EXECUTED
     auth_ss: str = NA
+    # Blank, not NA: the default state of this column is "there was no failure,
+    # so there is no code", and a sheet full of N/A in a column people filter on
+    # to find denials would be noise. AUTH_CODE_NONE covers the other case.
+    auth_error_code: str = ""
 
     def __post_init__(self) -> None:
         if not self.execution_date or not self.execution_time:
@@ -226,6 +317,7 @@ class ResultRow:
             "Fiori Gateway Error SS": self.gateway_ss or NA,
             "Authorisation check": self.auth_check,
             "Auth Error SS": self.auth_ss or NA,
+            "Auth Error Code": self.auth_error_code,
         }
 
 

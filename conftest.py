@@ -76,7 +76,7 @@ def pytest_report_header(config) -> list[str]:
     # matrix still holds plaintext passwords and is still a password file.
     lines.extend(_credential_summary(running))
 
-    # Abbreviated on purpose. Printing 8,419 TestIDs would bury the rest of the
+    # Abbreviated on purpose. Printing every TestID would bury the rest of the
     # header; the first and last are what identify a batch.
     lines.extend(_id_summary("  running:   ", running))
     lines.extend(_id_summary("  held back: ", held))
@@ -123,7 +123,7 @@ def fiori_config():
 def credentials(request, fiori_config):
     """The run's credentials, resolved once: environment, then a prompt.
 
-    Session-scoped because the prompt must happen once, not 8,419 times, and
+    Session-scoped because the prompt must happen once, not once per row, and
     because asking per case would interleave prompts with test output.
 
     Two details that are easy to get wrong:
@@ -278,6 +278,7 @@ def launchpad(page, fiori_config):
     from fiori.launchpad import Launchpad
 
     page.set_default_timeout(30_000)
+    page.set_default_navigation_timeout(fiori_config.nav_timeout)
     return Launchpad(page, fiori_config).open()
 
 

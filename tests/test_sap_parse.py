@@ -23,6 +23,7 @@ from fiori.sap_parse import (
     su53_return_code,
     su53_row_failed,
 )
+from fiori.su53 import Su53Result
 
 # Shaped like a real SU53 result: a failure header, the object and its fields,
 # and the transaction/time columns.
@@ -207,13 +208,13 @@ To select a row, press the space bar.
 	1
 	07.12.2026
 	16:04:15
-	TEST_APP_USER
+	TEST_PCA
 To select a row, press the space bar.
 	143
 	1
 	06.12.2026
 	09:02:11
-	TEST_APP_USER
+	TEST_PCA
 """
 
 
@@ -223,8 +224,8 @@ class TestParseGatewayRows:
 
         assert [(r["user"], r["timestamp"]) for r in rows] == [
             ("OTHERUSER01", datetime(2026, 12, 7, 16, 13, 36)),
-            ("TEST_APP_USER", datetime(2026, 12, 7, 16, 4, 15)),
-            ("TEST_APP_USER", datetime(2026, 12, 6, 9, 2, 11)),
+            ("TEST_PCA", datetime(2026, 12, 7, 16, 4, 15)),
+            ("TEST_PCA", datetime(2026, 12, 6, 9, 2, 11)),
         ]
 
     def test_column_headers_are_not_mistaken_for_rows(self):
@@ -251,7 +252,7 @@ class TestGatewayRowsFor:
         rows = parse_gateway_rows(GATEWAY_GRID)
 
         matched = gateway_rows_for(
-            rows, "TEST_APP_USER", datetime(2026, 12, 7, 16, 0), datetime(2026, 12, 7, 16, 10)
+            rows, "TEST_PCA", datetime(2026, 12, 7, 16, 0), datetime(2026, 12, 7, 16, 10)
         )
 
         assert [r["time"] for r in matched] == ["16:04:15"]
@@ -262,19 +263,19 @@ class TestGatewayRowsFor:
         rows = parse_gateway_rows(GATEWAY_GRID)
 
         matched = gateway_rows_for(
-            rows, "TEST_APP_USER", datetime(2026, 12, 7, 16, 0), datetime(2026, 12, 7, 16, 20)
+            rows, "TEST_PCA", datetime(2026, 12, 7, 16, 0), datetime(2026, 12, 7, 16, 20)
         )
 
-        assert [r["user"] for r in matched] == ["TEST_APP_USER"]
+        assert [r["user"] for r in matched] == ["TEST_PCA"]
         assert all(r["user"] != "OTHERUSER01" for r in matched)
 
     def test_excludes_the_same_users_older_errors(self):
-        """The log is long-lived. Yesterday's TEST_APP_USER error must not count
+        """The log is long-lived. Yesterday's TEST_PCA error must not count
         towards today's run."""
         rows = parse_gateway_rows(GATEWAY_GRID)
 
         matched = gateway_rows_for(
-            rows, "TEST_APP_USER", datetime(2026, 12, 7, 16, 0), datetime(2026, 12, 7, 16, 10)
+            rows, "TEST_PCA", datetime(2026, 12, 7, 16, 0), datetime(2026, 12, 7, 16, 10)
         )
 
         assert len(matched) == 1
@@ -284,7 +285,7 @@ class TestGatewayRowsFor:
         rows = parse_gateway_rows(GATEWAY_GRID)
 
         matched = gateway_rows_for(
-            rows, "test_app_user", datetime(2026, 12, 1), datetime(2026, 12, 31)
+            rows, "test_pca", datetime(2026, 12, 1), datetime(2026, 12, 31)
         )
 
         assert len(matched) == 2
@@ -303,7 +304,7 @@ class TestGatewayRowsFor:
 WEBGUI_FOOTER = (
     "\t\tSystem\t\xa0EXA (200)\t\xa0\n"
     "\t\tClient\t\xa0200\t\xa0\n"
-    "\t\tUser\t\xa0TEST_DIAG\t\xa0\n"
+    "\t\tUser\t\xa0SUPERUSR\t\xa0\n"
     "\t\tScreen\t\xa0SAPLSLVC_FULLSCREEN/0500\t\xa0\n"
     "\t\tTransaction\t\xa0SU53\t\xa0\n"
     "\t\tE2E Time\t\xa01785 ms\t\xa0\n"
@@ -374,7 +375,7 @@ class TestLooksLikeStartPage:
 # Shaped like the real SU53 ALV on this release: one row per recorded check,
 # cells separated by tabs and newlines, time carrying milliseconds as a fourth
 # colon-separated group. Captured from the live system.
-SU53_GRID = """Display Authorization Data for User TEST_DIAG
+SU53_GRID = """Display Authorization Data for User SUPERUSR
 EXA (200)
 Date
 	Date/Time
@@ -486,7 +487,7 @@ class TestTheFooterIsNotParsedAsData:
         rows = parse_su53_rows(SU53_GRID + WEBGUI_FOOTER)
 
         assert len(rows) == 3
-        assert "TEST_DIAG" not in " ".join(rows[-1]["cells"])
+        assert "SUPERUSR" not in " ".join(rows[-1]["cells"])
         assert "EXA (200)" not in " ".join(rows[-1]["cells"])
 
     def test_the_diagnostic_users_name_never_reaches_a_row(self):
@@ -496,7 +497,7 @@ class TestTheFooterIsNotParsedAsData:
         reader doubt the capture."""
         rows = parse_su53_rows(SU53_GRID + WEBGUI_FOOTER)
 
-        assert not any("TEST_DIAG" in " ".join(row["cells"]) for row in rows)
+        assert not any("SUPERUSR" in " ".join(row["cells"]) for row in rows)
 
     def test_the_rows_themselves_are_unchanged(self):
         with_footer = parse_su53_rows(SU53_GRID + WEBGUI_FOOTER)
@@ -522,7 +523,7 @@ class TestTheFooterIsNotParsedAsData:
         rows = parse_gateway_rows(GATEWAY_GRID + WEBGUI_FOOTER)
 
         assert len(rows) == 3
-        assert "TEST_DIAG" not in " ".join(rows[-1]["cells"])
+        assert "SUPERUSR" not in " ".join(rows[-1]["cells"])
 
     def test_running_transaction_still_sees_the_footer(self):
         """The trailer strip must not be applied globally: reading the running
@@ -741,6 +742,44 @@ SU53_RC16 = SU53_RC4.replace("\n4\n", "\n16\n").replace(
     "Authorization check not successful", "No profile entered in user master record"
 )
 
+# The same row shape as SU53_RC4 but with the Application Name SAP actually
+# shows for an OData service check -- prose, with spaces and a colon.
+#
+# Copied from a captured SU53 evidence page.
+# SU53_RC4 alone could not catch the bug this guards: its Application Name is
+# `ME21N`, a transaction code with no space, so a scan that stopped at "the
+# first cell with a space and a letter" sailed past it and read the code. On
+# this row that scan stopped on the Application Name itself and reported no
+# code at all -- silently, on exactly the rows that name the denied service.
+SU53_RC4_ODATA = """15.12.2026
+\t
+16:08:22:047
+\t
+examplehost_EXA_01
+\t
+SAP Gateway: Service Groups Metadata
+\t
+ZUI_R2R_INVENTORYTYPEREP_0001
+\t
+\t
+4
+\t
+Authorization check not successful
+\t
+\t
+\t
+\t
+S_SERVICE
+\t
+SRV_NAME
+\t
+97DC98A1BA884FB765419AF54834D6
+\t
+SRV_TYPE
+\t
+HT
+"""
+
 
 class TestSu53ReturnCodes:
     def test_the_code_is_read_from_a_row_with_blank_columns(self):
@@ -780,6 +819,20 @@ class TestSu53ReturnCodes:
         assert row["return_code"] == 16
         assert not su53_row_failed(row)
 
+    def test_the_code_is_read_when_the_application_name_is_prose(self):
+        """An OData service check names its application in words, not a tcode.
+
+        This is the row that matters most -- `S_SERVICE` code 4 is how a denied
+        OData service shows up, and it is what the `Auth Error Code` column is
+        for. Reading no code here does not just blank that cell: with
+        `return_code` None the verdict falls back to phrase matching, so the
+        wording starts deciding what the code is there to decide.
+        """
+        [row] = parse_su53_rows(SU53_RC4_ODATA)
+        assert row["return_code"] == 4
+        assert row["object"] == "S_SERVICE"
+        assert su53_row_failed(row)
+
     def test_the_phrase_is_the_fallback_when_there_is_no_code(self):
         """An older SU53 is a single screen with no INT4 column at all."""
         assert su53_row_failed({"return_code": None, "reports_failure": True})
@@ -799,3 +852,108 @@ class TestSu53ReturnCodes:
         failing = su53_failures_in_window(rows, start, end)
 
         assert [row["return_code"] for row in failing] == [12]
+
+
+# --------------------------------------- the codes the report column reports
+#
+# `Su53Result.failure_codes_in_window` is what fills the `Auth Error Code`
+# column. Tested here rather than in a live file because it is pure derivation
+# from already-parsed rows, so it needs no SAP system -- and because the
+# distinction it has to get right (significant rows, not every failing row) is
+# the same one `has_failure_in_window` gets right just above it.
+
+
+class TestFailureCodesInWindow:
+    def test_it_reads_the_rows_that_decide_the_verdict(self):
+        result = Su53Result(
+            user="U1",
+            rows_read=2,
+            significant_failing_rows=[
+                {"return_code": 12, "object": "S_SERVICE"},
+                {"return_code": 4, "object": "F_BKPF_BUK"},
+            ],
+        )
+
+        # Sorted, so two rows denied on the same codes produce the same cell
+        # whatever order SU53 listed them in.
+        assert result.failure_codes_in_window == [4, 12]
+
+    def test_shell_noise_is_excluded(self):
+        """The invariant that makes the column agree with the verdict column.
+
+        `failing_rows_in_window` includes the objects the Fiori shell checks on
+        every navigation regardless of user or app; those are excluded from
+        `has_failure_in_window` on purpose. A code sourced from them would put
+        a code beside a `Passed`.
+        """
+        result = Su53Result(
+            user="U1",
+            rows_read=2,
+            failing_rows_in_window=[
+                {"return_code": 4, "object": "/UIF/FLEX"},   # shell noise
+                {"return_code": 12, "object": "S_SERVICE"},
+            ],
+            significant_failing_rows=[{"return_code": 12, "object": "S_SERVICE"}],
+        )
+
+        assert result.failure_codes_in_window == [12]
+        assert result.has_failure_in_window
+
+    def test_duplicates_collapse(self):
+        result = Su53Result(
+            user="U1",
+            rows_read=3,
+            significant_failing_rows=[
+                {"return_code": 12, "object": "S_SERVICE"},
+                {"return_code": 12, "object": "S_TCODE"},
+                {"return_code": 12, "object": "S_START"},
+            ],
+        )
+
+        assert result.failure_codes_in_window == [12]
+
+    def test_a_failure_with_no_code_yields_no_codes(self):
+        """An older, single-screen SU53: a real failure, no INT4 column.
+
+        The list is empty but the failure is real, which is why the caller
+        writes `AUTH_CODE_NONE` here rather than treating empty as "clean".
+        """
+        result = Su53Result(
+            user="U1",
+            rows_read=0,
+            reports_failure=True,
+            timestamps_in_window=[datetime(2026, 12, 8, 16, 7, 32)],
+        )
+
+        assert result.failure_codes_in_window == []
+        assert result.has_failure_in_window
+
+    def test_a_clean_screen_yields_no_codes(self):
+        result = Su53Result(user="U1", rows_read=5)
+
+        assert result.failure_codes_in_window == []
+        assert not result.has_failure_in_window
+
+    def test_a_row_whose_code_is_none_is_skipped_not_crashed_on(self):
+        """Mixed rows: one parsed a code, one did not. `None` must not sort."""
+        result = Su53Result(
+            user="U1",
+            rows_read=2,
+            significant_failing_rows=[
+                {"return_code": None, "object": "S_SERVICE"},
+                {"return_code": 4, "object": "F_BKPF_BUK"},
+            ],
+        )
+
+        assert result.failure_codes_in_window == [4]
+
+    def test_the_codes_reach_the_evidence_manifest(self):
+        """The manifest is the authoritative record, so the sheet's cell has to
+        be reconstructible from it without re-reading the screen."""
+        result = Su53Result(
+            user="U1",
+            rows_read=1,
+            significant_failing_rows=[{"return_code": 12, "object": "S_SERVICE"}],
+        )
+
+        assert result.to_dict()["failure_codes_in_window"] == [12]
