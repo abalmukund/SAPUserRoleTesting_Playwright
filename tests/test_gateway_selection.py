@@ -52,9 +52,9 @@ def webgui_on_page(page):
 
 # --------------------------------------------------------------- the real DOM
 
-# Copied from evidence/gateway-reselect-probe/02-after-reselect.html. The label
-# and the input are separate elements; the caption "User Name" appears ONLY
-# inside lsdata, which is the whole reason fill_field could not find it.
+# Captured from a live Re-Select screen, via scripts/probe_gateway_reselect.py.
+# The label and the input are separate elements; the caption "User Name" appears
+# ONLY inside lsdata, which is the whole reason fill_field could not find it.
 SELECTION_POPUP = """
 <html><body>
   <span id="M1:46:::4:5-r" class="lsDynproTextField--root">
