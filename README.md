@@ -269,7 +269,7 @@ works for yours. Run it before your first push.
 python -m pytest tests/ --ignore=tests/test_user_role_authorization.py
 ```
 
-455 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
+480 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
 loader, the credential resolution, the tile matching and the report format are
 all tested against captured screen text and captured tile markup. See
 [docs/development.md](docs/development.md).
