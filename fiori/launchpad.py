@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeout
 from playwright.sync_api import expect
 
@@ -39,6 +40,31 @@ APP_FINDER_EMPTY = ".sapUshellAppFinderNoResults, .sapMIllustratedMessage"
 # SAP's own spelling, not a typo. Classic GUI/Web Dynpro apps mount as an
 # <iframe> carrying the same class.
 APP_CONTAINER = '.sapUShellApplicationContainer, [id^="application-"]'
+
+# The same selector restricted to VISIBLE matches, which is what any assertion
+# about "did the app render" has to use.
+#
+# On a real launchpad the selector above matches SEVERAL elements -- SAP wraps a
+# launched app in an outer container plus an inner `-content` one, and mounts a
+# further `application-<intent>-component---<view>` inside that. The OUTER
+# wrapper carries the class `hidden` while the app renders in the inner one, so
+# taking DOM order picked a deliberately hidden element and reported every app
+# as never loaded.
+#
+# Measured across one multi-thousand-row campaign: every nav_failed row
+# in it had reached its declared app's own intent hash, with UI5 reporting
+# ready/idle. There were no genuine nav_failed rows at all -- every one was this
+# assertion looking at the wrong element. The worked example below had
+# 10 matches, the first being
+#   <div id="application-Customer-manageLineItems"
+#        class="sapUShellApplicationContainer sapUshellDefaultBackground hidden">
+#
+# Derived from APP_CONTAINER rather than written out so the two cannot drift.
+# Splitting on "," is safe only while no part contains a comma inside brackets;
+# keep it that way.
+APP_CONTAINER_VISIBLE = ", ".join(
+    f"{part.strip()}:visible" for part in APP_CONTAINER.split(",")
+)
 
 HOME_HASH = "#Shell-home"
 
@@ -166,7 +192,17 @@ class AppOpenAttempt:
 
     @property
     def ran_authorization_check(self) -> bool:
-        """Whether the server could have logged a failed check for this attempt."""
+        """Whether the server could *plausibly* have logged a check.
+
+        Wider than what the report's `Authorisation check` column is gated on,
+        and not interchangeable with it. This is true for `nav_failed` too,
+        because a click happened and the backend was contacted.
+
+        The column needs the narrower question -- did the app actually come up
+        -- which is `reached_app`, and it asks `_ran_auth_check` in
+        tests/test_user_role_authorization.py. Using this property for the
+        column put `Passed` on `nav_failed` rows, whose app never appeared.
+        """
         return self.outcome not in NO_AUTH_CHECK_OUTCOMES
 
     def to_dict(self) -> dict[str, Any]:
@@ -202,12 +238,20 @@ class Launchpad:
         default, and `url` to use a launchpad other than the one in .env -- the
         role tests supply both per case from the input file.
         """
-        self.page.goto(url or self.config.launchpad_url, wait_until="domcontentloaded")
+        # Explicit, rather than relying on the page's navigation default: this
+        # is the call that fails first when the system is slow, and a 30s page
+        # load would otherwise be reported as a login failure.
+        self.page.goto(
+            url or self.config.launchpad_url,
+            wait_until="domcontentloaded",
+            timeout=self.config.nav_timeout,
+        )
         perform_login(
             self.page,
             self.config.user if user is None else user,
             self.config.password if password is None else password,
             timeout=self.config.login_timeout,
+            nav_timeout=self.config.nav_timeout,
         )
         self.wait_until_ready()
         return self
@@ -265,7 +309,13 @@ class Launchpad:
 
     @property
     def app_container(self) -> Locator:
-        return self.page.locator(APP_CONTAINER).first
+        """The first VISIBLE application container.
+
+        Visible-only, not DOM-first: see APP_CONTAINER_VISIBLE. This is also the
+        right element for reading the app's text -- a hidden wrapper's
+        `inner_text` is not what the user would see on screen.
+        """
+        return self.page.locator(APP_CONTAINER_VISIBLE).first
 
     @property
     def tiles(self) -> Locator:
@@ -345,21 +395,59 @@ class Launchpad:
         wait_for_ui5(self.page, timeout=self.config.ui5_timeout)
         expect(self.tiles.first).to_be_visible(timeout=self.config.ui5_timeout)
 
+    def _container_census(self) -> str:
+        """How many containers matched, how many are visible, and any iframe.
+
+        Put in the failure message because the previous one asserted a CAUSE it
+        had not checked -- it told the reader to look inside
+        `iframe.sapUShellApplicationContainer` whatever had happened. On
+        one such row the only iframe on the page was a `display:none` help
+        widget and the app was ordinary UI5, so the advice sent debugging down a
+        path that did not exist. Counts are observations; they cannot be wrong
+        the way a guessed cause can.
+
+        Never raises: this runs while building an error, and a diagnostic that
+        throws would replace the real failure with its own.
+        """
+        try:
+            matched = self.page.locator(APP_CONTAINER).count()
+            visible = self.page.locator(APP_CONTAINER_VISIBLE).count()
+            frames = self.page.locator("iframe.sapUShellApplicationContainer").count()
+        except Exception as exc:  # noqa: BLE001 - diagnostics must not mask the failure
+            return f"(container census unavailable: {exc!r})"
+
+        census = f"{matched} container(s) matched, {visible} visible"
+        if frames:
+            census += (
+                f"; {frames} of them are iframes, so this app is likely SAP GUI "
+                "or Web Dynpro -- assert inside "
+                "page.frame_locator('iframe.sapUShellApplicationContainer')"
+            )
+        elif matched and not visible:
+            census += (
+                "; every match is hidden, which usually means the shell created "
+                "the container but rendered something else (check the screenshot "
+                "-- a search results page is the common one)"
+            )
+        return census
+
     def wait_for_app_loaded(self) -> None:
         """Wait until a launched app has actually rendered.
 
         Checks the app container, not just UI5 idleness: the shell itself is idle
         while an app is still resolving its intent.
+
+        The container is the first VISIBLE match, not the first in DOM order --
+        see APP_CONTAINER_VISIBLE for the 27 rows that cost.
         """
         wait_for_ui5(self.page, timeout=self.config.ui5_timeout)
         try:
             expect(self.app_container).to_be_visible(timeout=self.config.ui5_timeout)
         except AssertionError as exc:
             raise AssertionError(
-                f"App container never became visible after navigating to "
+                f"No visible app container after navigating to "
                 f"{current_hash(self.page)!r}. UI5 state: {ui5_state(self.page)}. "
-                "If this app renders in an iframe (SAP GUI / Web Dynpro), assert inside "
-                "page.frame_locator('iframe.sapUShellApplicationContainer') instead."
+                f"{self._container_census()}."
             ) from exc
 
     # ------------------------------------------------------------------- search
@@ -385,8 +473,14 @@ class Launchpad:
 
     def _search_via_box(self, term: str) -> bool:
         """Type `term` into the shell search box. False if it is not usable."""
+        # Every alternative here must be a fillable element. UI5 renders
+        # sap.m.Input as a wrapper <div id="X-input"> around the real
+        # <input id="X-input-inner">, and `.first` takes DOCUMENT order -- so a
+        # selector matching the wrapper always beat the input it contains, and
+        # fill() died with "Element is not an <input>". The `-inner` suffix is
+        # the same UI5 convention the logon selectors in fiori/login.py use.
         search_input = self.page.locator(
-            '#searchFieldInShell-input, input[id*="searchField" i]'
+            '#searchFieldInShell-input-inner, input[id*="searchField" i]'
         ).first
         try:
             if not search_input.is_visible():
@@ -402,7 +496,13 @@ class Launchpad:
             search_input.fill(term)
             search_input.press("Enter")
             return True
-        except (PlaywrightTimeout, AssertionError):
+        # PlaywrightError, not PlaywrightTimeout: TimeoutError is a SUBCLASS of
+        # Error, so catching the timeout alone let every other Playwright error
+        # escape -- and this method's whole contract is "False if the box is not
+        # usable", with search() falling back to the #Action-search hash. A
+        # non-timeout error (an unfillable element, a detached node) skipped
+        # that fallback and aborted the row instead.
+        except (PlaywrightError, AssertionError):
             return False
 
     def open_app_finder(self) -> bool:
@@ -491,7 +591,11 @@ class Launchpad:
 
         try:
             self.search(search_term)
-        except (PlaywrightTimeout, AssertionError, TimeoutError) as exc:
+        # Same reasoning as _search_via_box: this method promises "without
+        # raising", so it has to catch the base Error, not just the timeout.
+        # With only the timeout caught, a search failure aborted the row and the
+        # report showed nothing at all rather than NAV_FAILED.
+        except (PlaywrightError, AssertionError, TimeoutError) as exc:
             return AppOpenAttempt(
                 outcome=NAV_FAILED,
                 target=target,
@@ -545,12 +649,31 @@ class Launchpad:
     def _search_hit(self, *names: str) -> Locator | None:
         """First visible search result matching any of `names`.
 
-        Exact accessible-name matches are tried for every name before any loose
-        match, so "Settle Orders" cannot win over "Settle Orders - Optimized"
-        when both are on screen.
+        `names` is expected most-specific-first (see `cases.search_candidates`),
+        and **the name is the outer loop**: every strategy is exhausted on
+        "Sales Volume Flexible Analysis" before "Sales Volume" is tried at all.
+
+        That order is the whole precision guarantee, and getting it backwards is
+        not a subtle failure. With the strategies outermost, an exact
+        accessible-name match on the bare title won at the third strategy before
+        the specific candidate ever reached the one that can match a subtitle.
+        Measured on 16 rows across three collision groups: every row in a group
+        opened the FIRST tile, and the About dialog named it --
+
+            QE25, QGA2, QE06, QE13, QE19  all opened QE03
+            F2235, F2270, F2271, F5310    all opened F1250
+            QVM2, QVM3, QA33              all opened QVM1
+
+        -- while the apps themselves were perfectly distinguishable. A row that
+        opens a sibling app reports that sibling's authorizations under this
+        row's app id, which is a wrong answer rather than a missing one.
         """
         page = self.page
-        wanted = [name for name in names if name]
+        # `.strip()`, not just truthiness. A whitespace-only name is matched by
+        # the role strategies against an accessible name that normalises to the
+        # same thing -- so a row with a blank app name opened whichever tile
+        # happened to be first.
+        wanted = [name for name in names if name.strip()]
 
         # App Finder results are not links or buttons -- they are AppBox
         # controls with an "option" role -- so role-based matching alone misses
@@ -568,15 +691,80 @@ class Launchpad:
             lambda name: page.locator(SEARCH_RESULT_ITEM).filter(has_text=name),
         )
 
-        for strategy in strategies:
-            for name in wanted:
+        # Scanned once on first use, then reused for every remaining name: the
+        # page does not change while this runs, and reading inner_text off 60
+        # tiles per candidate would cost more than the search did.
+        rendered: list[tuple[Locator, str]] | None = None
+
+        for name in wanted:
+            for strategy in strategies:
                 try:
                     candidate = strategy(name).first
                     if candidate.count() > 0 and candidate.is_visible():
                         return candidate
                 except (PlaywrightTimeout, AssertionError):
                     continue
+
+            # Then this name against each result's own RENDERED text. This is
+            # what finds a title-plus-subtitle tile, and none of the strategies
+            # above can, because a tile renders the two as separate elements:
+            #
+            #     <div>Where-Used List</div><div>Profit Centers</div>
+            #
+            # Every strategy above matches on text the browser joins with
+            # nothing between -- "Where-Used ListProfit Centers" -- so looking
+            # for the name as one string fails on the missing space, while
+            # `exact=True` fails because neither element holds the whole name.
+            # Measured, not theorised: the App Finder listed "Where-Used List /
+            # Profit Centers" in the same error that said no app matched it.
+            #
+            # inner_text reflects what is *rendered*, so the element boundary
+            # comes back as a newline and collapses to a space.
+            if rendered is None:
+                rendered = self._rendered_results()
+            folded = " ".join(name.split()).casefold()
+            # Equality before containment, so a tile titled exactly "Stock
+            # Single Material" is preferred to one merely containing it.
+            for item, text in rendered:
+                if text == folded:
+                    return item
+            for item, text in rendered:
+                if folded in text:
+                    return item
+
         return None
+
+    def _rendered_results(self) -> list[tuple[Locator, str]]:
+        """Every visible search result, with its rendered text, in page order.
+
+        Hidden results are dropped: an App Finder keeps filtered-out tiles in
+        the DOM, and matching one would click a tile the user cannot see -- on a
+        launchpad that hides what a user is not authorized for, that would
+        report access to an app they do not have.
+
+        Where several results are rendered identically -- the App Finder listed
+        three "Stock / Single Material" apps for one row -- the first wins,
+        because nothing on the page distinguishes them. The `Fiori App ID` check
+        is what then reports whether the one opened was the one meant.
+        """
+        items = self.page.locator(SEARCH_RESULT_ITEM)
+        try:
+            count = min(items.count(), 60)
+        except (PlaywrightTimeout, AssertionError):
+            return []
+
+        rendered: list[tuple[Locator, str]] = []
+        for index in range(count):
+            item = items.nth(index)
+            try:
+                if not item.is_visible():
+                    continue
+                text = " ".join(item.inner_text(timeout=1_000).split())
+            except (PlaywrightTimeout, AssertionError):
+                continue
+            if text:
+                rendered.append((item, text.casefold()))
+        return rendered
 
     def _visible_result_titles(self) -> list[str]:
         """Titles of the search results on screen, for error messages."""

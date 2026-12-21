@@ -115,12 +115,20 @@ class WebGui:
     ) -> "WebGui":
         """Open `transaction` by direct Web GUI URL, logging in if prompted."""
         url = self.url_for(transaction)
-        self.page.goto(url, wait_until="domcontentloaded")
+        self.page.goto(
+            url, wait_until="domcontentloaded", timeout=self.config.nav_timeout
+        )
 
         if user and password:
             # Only a form login, never a shell check: a Dynpro screen is not a
             # Fiori shell, and with Basic-auth priming no form is shown at all.
-            login_if_form_present(self.page, user, password, probe_timeout=4_000)
+            login_if_form_present(
+                self.page,
+                user,
+                password,
+                probe_timeout=4_000,
+                nav_timeout=self.config.nav_timeout,
+            )
 
         try:
             self.wait_for_screen()
@@ -324,6 +332,70 @@ class WebGui:
             f"(title: {self.title_text()!r}).\n"
             f"Visible fields: {[f['label_guess'] or f['title'] for f in self.field_inventory() if f['visible']][:25]}\n"
             "Run scripts/probe_webgui.py for the full inventory."
+        )
+
+    def fill_dynpro_field(self, sid_name: str, value: str, timeout: float = 0) -> None:
+        """Fill the input whose SAP GUI field name is `sid_name`, e.g. "IP_USER".
+
+        For the screens where `fill_field` cannot work. The Web GUI renders a
+        Dynpro label as
+
+            <span id="M1:46:::4:5-r"><label ct="DTF" lsdata='{..."1":"User Name",
+                 ..."SID":"wnd[1]/usr/lblUSER_TEXT"...}'>
+
+        -- the caption lives inside an `lsdata` JSON **attribute**, not in a text
+        node. So `get_by_label`, `get_by_title` and the "input following a label
+        element" xpath all miss, and a screen full of fields reports every one of
+        them as absent. Measured on /IWFND/ERROR_LOG's selection popup: zero of
+        41 fields were resolvable by label.
+
+        What IS on every element is the GUI scripting id, and its last segment is
+        the ABAP name of the field:
+
+            wnd[1]/usr/ctxtIP_USER   -> IP_USER    (user name)
+            wnd[1]/usr/ctxtIP_FDAT   -> IP_FDAT    (date from)
+
+        Those names come from the program's selection screen, so they are stable
+        across sessions, themes and releases in a way the `M1:46:::4:31` grid
+        coordinates are not -- the coordinates move when a field is added above.
+
+        Matching is on `IP_USER` as a substring of the SID rather than on the
+        whole path, because the window index (`wnd[0]` vs `wnd[1]`) differs
+        between a popup and a full screen, and the control prefix (`ctxt`, `txt`)
+        depends on whether the field has a value help.
+        """
+        frame = self.frame()
+        quoted = sid_name.replace('"', '')
+        candidates = [
+            frame.locator(f'input[lsdata*="{quoted}"]'),
+            # The input may be a child of the element carrying the SID.
+            frame.locator(f'[lsdata*="{quoted}"] input'),
+            frame.locator(f'[lsdata*="{quoted}"]').locator("xpath=following::input[1]"),
+        ]
+
+        deadline = time.monotonic() + max(timeout, 0) / 1000
+        while True:
+            for candidate in candidates:
+                try:
+                    target = candidate.first
+                    if target.count() == 0 or not target.is_visible():
+                        continue
+                    target.click()
+                    target.fill(value)
+                    return
+                except PlaywrightTimeout:
+                    continue
+                except Exception:
+                    continue
+
+            if time.monotonic() >= deadline:
+                break
+            self.page.wait_for_timeout(250)
+
+        raise WebGuiError(
+            f"No Dynpro field named {sid_name!r} on the current screen "
+            f"(title: {self.title_text()!r}). "
+            "Run scripts/probe_gateway_reselect.py for the SIDs actually present."
         )
 
     def execute(self) -> None:

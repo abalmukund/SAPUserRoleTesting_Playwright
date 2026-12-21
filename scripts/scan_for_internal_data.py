@@ -109,7 +109,7 @@ BARE_HOST = re.compile(
 
 # A name with no dot in it -- `\\SERVER\Share`, `https://host:8011` -- is a
 # placeholder in practice, with one exception worth keeping: real machine names
-# usually carry a number (SESKSVM08, sapprd01), and those are exactly the ones
+# usually carry a number (fileserver08, sapprd01), and those are exactly the ones
 # that leak. So a single label counts as real only if it has a digit in it.
 HAS_DIGIT = re.compile(r"\d")
 # host_SID_nn, as SU53 and SM51 print an application server instance.
@@ -311,7 +311,7 @@ def main() -> int:
         return 0
 
     # Grouped, with a per-file cap. Printed flat, this reported 17,822 lines on
-    # the working copy of an 8,419-row campaign -- every one of them a real URL
+    # the working copy of a large campaign -- every one of them a real URL
     # in a data file that is *supposed* to hold real URLs. A list that long says
     # nothing a reader can act on, and the useful statement is per file: which
     # files hold real data, what kind, and how much.

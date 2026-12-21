@@ -60,24 +60,24 @@ others had finished.
 
 ### A worked example
 
-The table below is **not a property of the suite**. It is arithmetic on one
-particular sheet, written out so you can redo it for yours:
+The table below is **not a property of the suite**. It is arithmetic on a made-up
+sheet, written out so you can redo it for yours. Suppose:
 
-* **8,419 rows**
+* **10,000 rows**
 * **about 65 seconds per row**, per worker
-* **35 test users**, the busiest holding **737** rows and the lightest **74**
+* **40 test users**, the busiest holding **800** rows and the lightest **80**
 
-Serial is then 8,419 x 65 s, about **152 hours**. With W workers it is however
+Serial is then 10,000 x 65 s, about **181 hours**. With W workers it is however
 long the *longest partition* takes. And because a user is never split, the
-floor is the busiest single user: 737 x 65 s, about **13.3 hours**, no matter
+floor is the busiest single user: 800 x 65 s, about **14.4 hours**, no matter
 how many workers are started.
 
 | workers | wall clock | note |
 | --- | --- | --- |
-| 1 | 152 h | |
-| 4 | 38 h | |
-| 8 | 19.5 h | |
-| 12 | 13.3 h | floor — the busiest user, at 737 rows |
+| 1 | 181 h | |
+| 4 | 45 h | |
+| 8 | 23 h | |
+| 13 | 14.4 h | floor — the busiest user, at 800 rows |
 
 **A user is never split, so no number of workers beats the heaviest user.** Past
 the point where each worker holds one user, more workers add load for nothing.
@@ -86,13 +86,12 @@ Run `python run.py list` against your own sheet and it prints the rows per user
 and names that floor, so none of the numbers above have to be trusted.
 
 This was only built after measuring that it is safe —
-`scripts/probe_parallel.py` confirmed on this system that two concurrent Web GUI
-sessions as the **same super user** coexist (no multiple-logon dialog, neither
-kills the other) and that each session's SU53 keeps its own target user after
-both have been filtered. That matters because there is only **one** diagnostic
-user for the whole campaign — it comes from `FIORI_SUPER_USER`, and the supplied
-sheet it was built against named the same account on every row before that
-moved to `.env` — so
+`scripts/probe_parallel.py` confirmed on the system it was developed against
+that two concurrent Web GUI sessions as the **same super user** coexist (no
+multiple-logon dialog, neither kills the other) and that each session's SU53
+keeps its own target user after both have been filtered. That matters because
+there is only **one** diagnostic user for the whole campaign — it comes from
+`FIORI_SUPER_USER` — so
 partitioning by test user does *not* separate the diagnostic sessions.
 **Re-run that probe before trusting this on another
 system** — a system with `login/disable_multi_gui_login` set would raise a
@@ -106,19 +105,26 @@ TestIDs (which would mean the partition leaked) and for missing rows.
 
 ### What parallelism does not fix
 
-The Gateway error log is **system-wide** and read without scrolling — 13 visible
-rows on this system, already carrying nine other users' errors. More workers
-means a higher arrival rate and a shorter visible history, so an entry can
-scroll off before it is read.
+The Gateway error log is **system-wide**, and it is read without scrolling — a
+dozen or so visible rows. With several workers running, every worker's traffic
+arrives in that same log, so the visible history gets shorter the more workers
+there are, and an entry can scroll off before it is read.
 
-The suite detects this rather than guessing: if the oldest row on the page is
-newer than the window opened, the page cannot prove an absence, and
-`Fiori_gateway_errorlog` reports `Not Executed` instead of a `Passed` it has not
-earned. See `gateway_page_covers_window` in [fiori/sap_parse.py](../fiori/sap_parse.py).
-Expect more of those as the worker count rises — that is the guard working.
+The main defence is to narrow the log at the **server**: the selection screen is
+filled with this row's user and time window before the grid is read, so other
+workers' rows are not on the page to crowd it off. That is the normal path, and
+on it an empty grid genuinely means "no Gateway errors for this user in this
+window".
 
-Finding entries is unaffected: they prove themselves whatever the page covered.
-Only an absence needs the coverage check.
+The guard still exists for when that selection could not be applied — an
+unrecognised selection screen, so the shared grid is filtered in Python after
+the fact. There, if the oldest row on the page is newer than the window opened,
+the page cannot prove an absence, and `Fiori_gateway_errorlog` reports
+`Not Executed` instead of a `Passed` it has not earned. See
+`gateway_page_covers_window` in [fiori/sap_parse.py](../fiori/sap_parse.py).
+
+Finding entries is unaffected either way: they prove themselves whatever the
+page covered. Only an absence needs the coverage check.
 
 ## Input and report are one format
 

@@ -80,6 +80,46 @@ The default holds exactly one object, and only because it was observed. **Add to
 it deliberately, not to quieten a failure you have not explained** — anything
 listed here can no longer fail a test.
 
+## A tile's name is two elements, so searching for the whole name finds nothing
+
+A name like `Where-Used List - Profit Centers` is not one string on screen. The
+launchpad renders the **title** and the **subtitle** as two separate elements,
+and that has a consequence which is easy to lose a day to:
+
+| how you read the tile | what you get |
+| --- | --- |
+| `text_content()` | `Where-Used ListProfit Centers` — joined with **no space** |
+| `inner_text()` | `Where-Used List\nProfit Centers` — the rendering, so a newline |
+
+Searching for the name as written matches neither. The suite therefore treats
+`<space><dash><space>` as a **title/subtitle separator**: it types the *title*
+into the search box, then matches against a ladder of candidates, longest
+first, so a specific name still beats a generic one. The last strategy compares
+`inner_text()`, because that is the only reading where the element boundary has
+collapsed back to a space.
+
+Two things follow that are worth knowing:
+
+* **Every dash variant counts** — hyphen-minus, en dash, em dash, figure dash,
+  minus sign. A sheet maintained in Excel will contain several of them in the
+  same column, often invisibly. A **soft hyphen** (U+00AD) deliberately does
+  *not* count: it is a line-break hint inside a word, not a separator.
+* **The name that was actually typed is written back** to `SearchAppName` in the
+  report, so a row that found the wrong app shows you what it searched for
+  rather than leaving you to guess.
+
+The failure this fixes is specifically a *false* `Not Found`: the log would say
+the app was not found and then list it among the apps on screen.
+
+```
+App Finder search for 'Where-Used List Profit Centers' returned no app
+matching [...]. Apps shown: ['Where-Used List / Profit Centers']
+```
+
+A matcher that only ever read accessible names could not see what was rendered.
+If you meet a name shape this gets wrong, `tests/test_search_result_matching.py`
+is built from real captured tile markup and is the place to pin it.
+
 ## Confirming the app that opened is the app you declared
 
 Apps are located by **name** — `SearchAppName`, or `Fiori App Name` — because

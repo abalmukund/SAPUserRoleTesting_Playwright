@@ -45,8 +45,8 @@ VIEWPORT = {"width": 1680, "height": 1050}
 #
 #         incognito, no credentials, no priming      -> WINUSER  (wrong user)
 #         incognito + credentials, no priming        -> WINUSER  (wrong user)
-#         incognito + credentials + priming          -> TEST_APP_USER (correct)
-#         no incognito + credentials + priming       -> TEST_APP_USER (correct)
+#         incognito + credentials + priming          -> TEST_PCA (correct)
+#         no incognito + credentials + priming       -> TEST_PCA (correct)
 #
 # So the flag is harmless defence-in-depth, but the thing that actually pins the
 # session to the intended user is the Basic-auth priming in fiori/whoami.py.
@@ -169,6 +169,9 @@ def launchpad_session(
     context = _new_context(browser, config, user=user, password=password, origin=base_url)
     page = context.new_page()
     page.set_default_timeout(30_000)
+    # Navigations get a longer budget than element waits: a slow page load must
+    # not be reported as a login failure. See FioriConfig.nav_timeout.
+    page.set_default_navigation_timeout(config.nav_timeout)
     recorder = NetworkRecorder(page)
     try:
         yield LaunchpadSession(
@@ -207,6 +210,9 @@ def webgui_session(
     context = _new_context(browser, config, user=user, password=password, origin=base_url)
     page = context.new_page()
     page.set_default_timeout(30_000)
+    # Navigations get a longer budget than element waits: a slow page load must
+    # not be reported as a login failure. See FioriConfig.nav_timeout.
+    page.set_default_navigation_timeout(config.nav_timeout)
     recorder = NetworkRecorder(page)
     # Built before the try block so the finally clause can always reach it,
     # even if open_transaction() raises.

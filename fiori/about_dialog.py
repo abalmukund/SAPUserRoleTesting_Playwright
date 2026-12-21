@@ -404,6 +404,76 @@ _KNOWN_LABELS = {
 # --------------------------------------------------------------------- driving
 
 
+# Modals that sit over the shell and swallow the click on the user-actions
+# menu. Restricted to visible ones: UI5 leaves closed dialogs in the DOM.
+BLOCKING_DIALOG = (
+    ".sapMDialog:visible, .sapMMessageDialog:visible, "
+    ".sapMMessageBox:visible, .sapMPopover:visible"
+)
+# Buttons that close one, tried in order. Escape is the fallback; some dialogs
+# ignore it.
+#
+# A TUPLE, not a comma-joined CSS string: `_click_first` iterates its argument,
+# so a string would be walked character by character and the first "selector" it
+# tried would be ".". Unlike BLOCKING_DIALOG, which goes straight to
+# page.locator() and so is correctly one comma-separated string.
+DIALOG_DISMISS_BUTTON = (
+    ".sapMDialog:visible button:has-text('OK')",
+    ".sapMMessageBox:visible button:has-text('OK')",
+    ".sapMDialog:visible button:has-text('Close')",
+    ".sapMDialog:visible button:has-text('Cancel')",
+    ".sapMDialog:visible .sapMDialogCloseButton",
+)
+
+
+def dismiss_blocking_dialog(page: Page, attempts: int = 3) -> list[str]:
+    """Clear modals sitting over the shell. Returns what it dismissed.
+
+    Rule 4 says an app that opened must have its App ID checked, and a pop-up
+    over the shell is a known reason the check cannot run: the About dialog is
+    reached through the user-actions menu, and a modal swallows that click. With
+    no dismissal the row reports `Failed` for an obstruction that one Escape
+    would have cleared.
+
+    **This cannot discard an authorization finding.** The app's `error_texts`
+    and its screenshot are captured during the app phase, before the SU53 window
+    closes and long before About is read -- so anything a dialog was reporting is
+    already recorded. Dismissing it here only clears the path to the user menu.
+
+    Returns the text of each dialog it closed so the caller can record it; a
+    reader then knows a dialog was in the way rather than wondering why the
+    screenshot looks different from the app screenshot.
+
+    Never raises: this runs before an evidence read that is itself best-effort.
+    """
+    dismissed: list[str] = []
+    for _ in range(attempts):
+        dialog = page.locator(BLOCKING_DIALOG).first
+        try:
+            if not dialog.is_visible():
+                break
+            label = " ".join((dialog.inner_text(timeout=1_000) or "").split())
+        except Exception:  # noqa: BLE001 - nothing here is worth losing About for
+            break
+
+        dismissed.append(label[:160] or "(a dialog with no readable text)")
+        # 500ms per candidate, not the usual seconds: the dialog is ALREADY
+        # visible, so its buttons are rendered -- there is nothing to wait for.
+        # At 2s across five candidates and three attempts an immovable modal
+        # cost 30s a row, which over the ~1,200 rows that reach this path is
+        # hours of a campaign spent waiting for buttons that are not there.
+        if not _click_first(page, DIALOG_DISMISS_BUTTON, timeout=500):
+            try:
+                page.keyboard.press("Escape")
+            except Exception:  # noqa: BLE001
+                break
+        try:
+            page.wait_for_timeout(300)
+        except Exception:  # noqa: BLE001
+            break
+    return dismissed
+
+
 def read_about(
     page: Page,
     timeout: float = 15_000,
@@ -424,9 +494,20 @@ def read_about(
     """
     info = AboutInfo()
 
+    # A modal over the shell swallows the click on the user menu, which used to
+    # report the App ID as unverified for a reason that had nothing to do with
+    # the app's identity. See `dismiss_blocking_dialog` for why this cannot lose
+    # a finding.
+    for closed in dismiss_blocking_dialog(page):
+        info.warnings.append(
+            f"Dismissed a dialog blocking the user-actions menu: {closed}"
+        )
+
     if not _click_first(page, USER_MENU_BUTTON, timeout=5_000):
         info.warnings.append(
-            "Could not open the shell's user-actions menu, so About was never reached."
+            "Could not open the shell's user-actions menu, so About was never "
+            "reached. If a dialog was dismissed above, another may have replaced "
+            "it; if not, the shell header itself may be gone."
         )
         return info
 

@@ -50,6 +50,13 @@ One row per user-and-app combination. Start from
 | `Fiori App Name` | the tile's display name, used to find it |
 | `SearchAppName` | what to type into the App Finder, when the display name is ambiguous |
 
+A tile name containing ` - ` is read as **title - subtitle**, because that is how
+the launchpad renders it: two separate elements, which is why searching for the
+whole string finds nothing. The title is what gets typed, and the name actually
+used is written back to `SearchAppName` in the report. All dash variants count.
+[docs/gotchas.md](docs/gotchas.md) has the mechanism — it is worth reading if a
+row reports `Not Found` for an app you can see on screen.
+
 The remaining columns are the report's own and can be left empty — the file and
 the report share one column layout, so a report can be filtered down to its
 failures and fed straight back in as an input sheet. See
@@ -89,12 +96,14 @@ rather than reporting logon failures that are really configuration errors.
 | `python run.py list` | what would run, and how it would partition |
 | `python run.py check` | verify this machine, open nothing |
 
-Anything after the mode is passed through:
+Anything after the mode is passed through to pytest:
 
 ```
 python run.py sequential -k Test1-                  one row
+python run.py sequential -k TESTUSER1-              every row for one user
 python run.py sequential --headed --slowmo 300      watch it work
 python run.py parallel --workers 8 --dry-run        show the partition, run nothing
+python run.py batches --size 100 --from 4           restart at batch 4
 ```
 
 **Start with `sequential`.** Use `parallel` when wall-clock matters — it
@@ -102,6 +111,45 @@ partitions by *test user*, not by row, because the diagnostics are read per user
 over a time window and two workers sharing a user would attribute each other's
 failures to the wrong row. Use `batches` on a system that gets flaky over long
 sessions.
+
+### Choosing a mode
+
+| | `sequential` | `batches` | `parallel` |
+| --- | --- | --- | --- |
+| processes | one | one at a time | one per worker |
+| if it dies | lose the rows in flight | lose one batch | lose one worker's rows |
+| wall clock | rows x per-row time | the same, plus startup per batch | bounded by the **busiest single user** |
+| use it for | a first run, a handful of rows, anything you are debugging | long runs on a flaky system | a full matrix when time matters |
+
+Two limits are worth knowing before you reach for `parallel`. A test user is
+never split across workers, so the busiest user is a hard floor on wall clock —
+`python run.py list` prints the per-user counts and names that floor. And the
+workers share one diagnostic super user, so raising `--workers` past roughly 8
+tends to cost more in contention than it returns;
+[docs/large-campaigns.md](docs/large-campaigns.md) has the arithmetic.
+
+### Headless, or with a browser you can watch
+
+The browser is **headless by default** — nothing is drawn on screen. That is
+what you want for a full run, over a remote session, or on a build agent.
+
+| command | what you see |
+| --- | --- |
+| `python run.py sequential` | nothing drawn; the default |
+| `python run.py sequential --headed` | a real browser window |
+| `python run.py sequential --headed --slowmo 300` | a window, each action 300 ms apart |
+
+`--headed` and `--slowmo` come from `pytest-playwright`, so they work with any
+mode — but a headed `parallel` run opens one window per worker and they fight
+over focus. Watch a run with `sequential`, ideally narrowed with `-k` to the row
+you care about:
+
+```
+python run.py sequential -k Test42- --headed --slowmo 300
+```
+
+The trailing `-` in `-k Test42-` matters: without it `Test42` also matches
+`Test420`.
 
 A run that is interrupted — or a laptop that is closed — loses at most the rows
 in flight, because each row is appended to the report as it completes:
@@ -128,6 +176,29 @@ Each is `Passed`, `Failed` or `Not Executed`, and each is **an observation, not
 a verdict against an expectation**. For a row you expect to be denied, `Failed`
 is the evidence you went looking for. `Not Executed` means the step genuinely
 could not run, which is a different thing from passing.
+
+### Which checks run when
+
+A step that could not run reports `Not Executed` rather than inheriting a
+`Passed` it did not earn, so what happened earlier in a row decides what is
+reported later:
+
+| what happened | app opens | App ID | SU53 + Gateway |
+| --- | --- | --- | --- |
+| login failed | `Not Executed` | `Not Executed` | `Not Executed` — there was no session |
+| tile / app not found | `Not Found`, with a screenshot | `Not Executed` | `Not Executed` — the app never started, so the server was never asked |
+| app would not open | `Failed`, with a screenshot | `Not Executed` | **both run** — navigation reached the backend, and what stopped it may be exactly what SU53 recorded |
+| app opened | `Passed` | always checked | both run |
+
+The one that surprises people is row three: a row that failed to open still has
+its authorization diagnostics read. That is deliberate — an app that would not
+open because of a missing authorization is precisely the case where SU53 has the
+answer.
+
+`Fiori_App_ID_executed` is checked on **every** row that opened, by asking the
+shell's own **About** dialog what is running. A mismatch is `Failed` with a
+screenshot. If a dialog blocks the About menu, that is also `Failed` with a
+screenshot, rather than a pass on an unverified app.
 
 **`evidence/<run-id>/<case>/`** — the full detail per case: screenshots, the
 screen text SU53 and the gateway log returned, failed network calls, and a
@@ -170,7 +241,8 @@ worth the ten minutes. When something does go wrong,
 | [fiori/launchpad.py](fiori/launchpad.py) | Finding and opening an app |
 | [fiori/about_dialog.py](fiori/about_dialog.py) | Reading the shell's About dialog to confirm which app opened |
 | [fiori/su53.py](fiori/su53.py) | Driving SU53 for another user, over a time window |
-| [fiori/gateway_log.py](fiori/gateway_log.py) | Driving /IWFND/ERROR_LOG |
+| [fiori/gateway_log.py](fiori/gateway_log.py) | Driving /IWFND/ERROR_LOG, including its selection screen |
+| [fiori/webgui.py](fiori/webgui.py) | Addressing Dynpro fields by their ABAP name rather than by label |
 | [fiori/sap_parse.py](fiori/sap_parse.py) | Parsing the ALV grids both transactions return |
 | [fiori/result_csv.py](fiori/result_csv.py) | The report: columns, vocabulary, screenshot citation |
 | [fiori/evidence.py](fiori/evidence.py) | Evidence bundles and their manifests |
@@ -178,8 +250,9 @@ worth the ten minutes. When something does go wrong,
 
 ## Keeping your data out of the repository
 
-Every host here is `example.net`, every account `TEST_USER_n`. Those are
-reserved names that can never resolve, which is what makes them safe to publish.
+Every host here is under `example.net`, and every account is a placeholder like
+`TESTUSER`. Those are reserved names that can never resolve, which is what makes
+them safe to publish.
 
 ```
 python scripts/scan_for_internal_data.py                  what would leak
@@ -196,6 +269,7 @@ works for yours. Run it before your first push.
 python -m pytest tests/ --ignore=tests/test_user_role_authorization.py
 ```
 
-305 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
-loader, the credential resolution and the report format are all tested against
-captured screen text. See [docs/development.md](docs/development.md).
+455 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
+loader, the credential resolution, the tile matching and the report format are
+all tested against captured screen text and captured tile markup. See
+[docs/development.md](docs/development.md).

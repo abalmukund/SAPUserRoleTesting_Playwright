@@ -96,7 +96,7 @@ def check_browser() -> None:
 def _ids(label: str, cases: list) -> str:
     """Name the cases, collapsed to first..last once there are many.
 
-    An 8,419-row matrix printed 8,419 TestIDs here -- 82KB of output, which
+    A multi-thousand-row matrix printed every TestID here -- tens of kilobytes, which
     buried every other line this script exists to show.
     """
     ids = [case.test_id for case in cases]

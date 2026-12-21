@@ -3,7 +3,7 @@
 This decides whether the campaign can be parallelised. Partitioning the matrix
 by *test* user is easy and correct -- each user's SU53 data is their own, and
 keeping all of a user's rows on one worker stops them overlapping each other.
-But on the supplied input every one of the 8,419 rows names the same
+But on the supplied input every one of the rows names the same
 `SuperUserID`, so every parallel worker would log into the Web GUI as that one
 account to read SU53 and the Gateway log.
 

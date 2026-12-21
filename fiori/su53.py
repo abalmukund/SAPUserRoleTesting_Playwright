@@ -144,6 +144,32 @@ class Su53Result:
                 seen.setdefault(row["object"], None)
         return list(seen)
 
+    @property
+    def failure_codes_in_window(self) -> list[int]:
+        """Distinct `INT4` return codes of the failures that decide the verdict.
+
+        Read from `significant_failing_rows`, not `failing_rows_in_window`: the
+        difference between the two is the shell objects checked on every
+        navigation regardless of user or app, which are excluded from the
+        verdict on purpose. A code column sitting beside a `Failed` has to
+        describe the same failures that earned it, or the sheet contradicts
+        itself.
+
+        Sorted so the value is stable across runs -- two rows denied on the same
+        codes must produce the same cell, whatever order SU53 listed them in.
+
+        Empty when the screen showed no code at all: an older, single-screen
+        SU53 has no INT4 column, and `su53_row_failed` falls back to the result
+        wording there. That is a real failure with no code, which the caller
+        reports as `AUTH_CODE_NONE` rather than as blank.
+        """
+        codes = {
+            row["return_code"]
+            for row in self.significant_failing_rows
+            if row.get("return_code") is not None
+        }
+        return sorted(codes)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "user": self.user,
@@ -168,6 +194,7 @@ class Su53Result:
             "significant_failing_rows": self.significant_failing_rows,
             "ignored_objects_in_window": self.ignored_objects_in_window,
             "failing_objects_in_window": self.failing_objects_in_window,
+            "failure_codes_in_window": self.failure_codes_in_window,
             "has_failure_in_window": self.has_failure_in_window,
             "warnings": self.warnings,
             # Trimmed: the full text is saved alongside as 03-su53.txt.
@@ -224,8 +251,8 @@ def capture(
     # reason about -- so each attempt reopens the transaction and starts clean.
     #
     # It matters at scale: an unfiltered SU53 is reported as `Not Executed`, so
-    # at a 5% miss rate an 8,419-row campaign loses the authorization evidence
-    # for about 420 rows, and re-running them later is the only recovery
+    # at a 5% miss rate a long campaign loses the authorization evidence for
+    # about one row in twenty, and re-running them later is the only recovery
     # because SU53's own data ages out within hours.
     attempts = max(config.su53_filter_attempts, 1)
     reasons: list[str] = []
@@ -327,6 +354,12 @@ def capture(
     def as_record(row: dict) -> dict:
         return {
             "timestamp": row["timestamp"].isoformat(timespec="seconds"),
+            # Carried through because `failure_codes_in_window` -- and so the
+            # `Auth Error Code` column -- reads these records, NOT the parsed
+            # rows. Dropping it here made that column report AUTH_CODE_NONE on
+            # every failing row even when the INT4 cell plainly showed 4 or 12.
+            # Anything that column needs has to survive this projection.
+            "return_code": row["return_code"],
             "object": row["object"],
             "objects": row["objects"],
             "result_lines": row["result_lines"][:3],

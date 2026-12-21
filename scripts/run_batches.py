@@ -1,6 +1,6 @@
 """Run a long campaign as a sequence of independent batches.
 
-Why this exists. The matrix this was sized against is 8,419 rows -- roughly 152
+Why this exists. A large matrix -- 10,000 rows, say -- works out at roughly 180
 hours end to end. Holding that in one pytest process is a bad bet: a hang, a
 reboot, a dropped VPN or a single wedged dialog takes the whole run with it, and
 there is no way to retry part of it.
