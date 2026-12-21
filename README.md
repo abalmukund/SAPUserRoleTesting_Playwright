@@ -234,6 +234,7 @@ worth the ten minutes. When something does go wrong,
 | | |
 | --- | --- |
 | [run.py](run.py) | One entry point for every run mode |
+| [.github/copilot-instructions.md](.github/copilot-instructions.md), [AGENTS.md](AGENTS.md) | What an AI assistant (Copilot, Claude Code, …) needs to help someone set up and run this safely |
 | [conftest.py](conftest.py) | Fixtures: config, credentials, browser contexts, the report writer |
 | [tests/test_user_role_authorization.py](tests/test_user_role_authorization.py) | The flow itself, parametrised over the input sheet |
 | [fiori/cases.py](fiori/cases.py) | Input sheet loader and validator |
