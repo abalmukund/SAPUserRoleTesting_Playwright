@@ -89,6 +89,15 @@ run is marked **did not complete** and must be submitted again.
 `GET /health` (no sign-in) reports job counts and whether the shared accounts
 are configured, for monitoring. It never returns a value.
 
+## Headless or watching the browser
+
+The plan page lets each person choose **run in the background** (default,
+headless, can run in parallel) or **show the browser window** (headed, slowed a
+little so it can be followed). Watching forces one row at a time, because
+several windows fight over focus, so it is slower. A window can only appear on
+the desktop of the account running the portal: use it when the portal runs on
+your own computer, not on a shared server or a service with no desktop.
+
 ## Limits to know about
 
 - A run is as long as the suite: roughly a minute per row, shortened by the

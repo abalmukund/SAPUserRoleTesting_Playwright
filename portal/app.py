@@ -210,6 +210,8 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
             return render_template("job.html", job=job, position=0,
                                    problem=f"You already have {max_queued} runs waiting or running. "
                                            "Please wait for one to finish."), 429
+        if request.form.get("browser") == "show":
+            store.transition(job_id, (st.DRAFT,), st.DRAFT, headed=1)
         if typed:
             worker.hold_credentials(job_id, user, password)
         if not store.transition(job_id, (st.DRAFT,), st.QUEUED):
