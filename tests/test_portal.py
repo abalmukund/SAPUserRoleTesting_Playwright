@@ -456,6 +456,15 @@ class TestBrowserChoice:
         assert 'value="show"' in page and 'value="hide"' in page
 
 
+class TestNavigation:
+    def test_plan_and_result_pages_link_back_home(self, make, tmp_path):
+        c = make().test_client()
+        r = upload(c, sheet_bytes(tmp_path))
+        assert "Back to home" in r.get_data(as_text=True)
+        j = job_id_from(r)
+        assert "Back to home" in c.get(f"/jobs/{j}").get_data(as_text=True)
+
+
 class TestSample:
     def test_the_sample_sheet_downloads_and_matches_the_instructions(self, make):
         c = make().test_client()

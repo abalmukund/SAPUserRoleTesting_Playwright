@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block body %}
+<p><a href="{{ url_for('index') }}">&larr; Back to home</a></p>
 {% if problem %}<div class="card problem" role="alert">{{ problem }}</div>{% endif %}
 <div class="card">
   <h2>Your sheet looks readable</h2>
