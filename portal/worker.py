@@ -27,9 +27,11 @@ GUIDED = PROJECT_ROOT / "scripts" / "guided_run.py"
 Runner = Callable[..., dict]
 
 
-def subprocess_runner(input_csv: Path, result_json: Path, register, env=None) -> dict:
+def subprocess_runner(input_csv: Path, result_json: Path, register, env=None, headed: bool = False) -> dict:
     command = [sys.executable, str(GUIDED), "run", "--input", str(input_csv),
                "--no-prompt", "--result-json", str(result_json)]
+    if headed:
+        command += ["--headed", "--slowmo", "200"]
     kwargs: dict = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -128,7 +130,8 @@ class Worker:
         with self._lock:
             env = self._secrets.get(job_id)
         try:
-            outcome = self.runner(job_dir / "input.csv", job_dir / "outcome.json", register, env)
+            outcome = self.runner(job_dir / "input.csv", job_dir / "outcome.json", register, env,
+                                  headed=bool(job.get("headed")))
         except Exception as exc:  # a crashed runner must not kill the worker
             outcome = {"ok": False, "error": f"The run could not be started ({type(exc).__name__})."}
         finally:

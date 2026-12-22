@@ -14,7 +14,7 @@ DRAFT, QUEUED, RUNNING, DONE, FAILED, CANCELLED = (
 ACTIVE = (QUEUED, RUNNING)
 
 _COLUMNS = ("id", "owner", "status", "created", "started", "finished", "rows",
-            "plan", "summary", "error")
+            "plan", "summary", "error", "headed")
 
 
 class Store:
@@ -26,7 +26,11 @@ class Store:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL,"
                 " status TEXT NOT NULL, created REAL, started REAL, finished REAL,"
-                " rows INTEGER, plan TEXT, summary TEXT, error TEXT)")
+                " rows INTEGER, plan TEXT, summary TEXT, error TEXT, headed INTEGER DEFAULT 0)")
+            try:  # databases made before the headed option existed
+                self._db.execute("ALTER TABLE jobs ADD COLUMN headed INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
 
     def create(self, owner: str, plan: dict, rows: int) -> str:
         job_id = uuid.uuid4().hex[:16]

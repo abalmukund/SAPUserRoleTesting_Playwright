@@ -387,6 +387,36 @@ class TestRun:
         assert seen["env"]["FIORI_PROMPT"] == "0"
         assert seen["stdin"] == gr.subprocess.DEVNULL
 
+    def test_headed_sets_pytest_options_and_never_runs_parallel(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(gr, "PROJECT_ROOT", tmp_path)
+        (tmp_path / "Output").mkdir()
+        sheet = write_sheet(tmp_path / "in.csv", [row(i, user=f"TESTUSER{i % 12}") for i in range(1, 400)])
+        seen = {}
+
+        def fake_call(command, cwd=None, env=None, creationflags=0, stdin=None):
+            seen.update(command=command, env=env)
+            return 0
+
+        monkeypatch.setattr(gr.subprocess, "call", fake_call)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+        assert gr.analyse_input(sheet)["plan"]["mode"] == "parallel"
+
+        result = gr.run(self.args(sheet, headed=True, slowmo=200))
+
+        assert "parallel" not in seen["command"]
+        assert seen["env"]["PYTEST_ADDOPTS"] == "--headed --slowmo 200"
+        assert result["headed"] is True and "one row at a time" in result["note"]
+
+    def test_headless_leaves_pytest_options_alone(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(gr, "PROJECT_ROOT", tmp_path)
+        (tmp_path / "Output").mkdir()
+        sheet = write_sheet(tmp_path / "in.csv", [row(i) for i in range(1, 6)])
+        seen = {}
+        monkeypatch.setattr(gr.subprocess, "call", lambda c, cwd=None, env=None, **k: seen.update(env=env) or 0)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+        gr.run(self.args(sheet))
+        assert "PYTEST_ADDOPTS" not in seen["env"]
+
     def test_a_run_that_writes_nothing_is_reported_as_failed(self, tmp_path, monkeypatch):
         monkeypatch.setattr(gr, "PROJECT_ROOT", tmp_path)
         (tmp_path / "Output").mkdir()

@@ -32,7 +32,7 @@ def sheet_bytes(tmp_path, n=5, **kw) -> bytes:
 
 
 def fake_runner_factory(log=None, delay=0.0, ok=True):
-    def runner(input_csv, result_json, register, env=None):
+    def runner(input_csv, result_json, register, env=None, headed=False):
         if log is not None:
             log.append(("start", input_csv.parent.name))
         time.sleep(delay)
@@ -304,7 +304,7 @@ class TestQueue:
             pid = 1
             def poll(self): return None
 
-        def runner(input_csv, result_json, register, env=None):
+        def runner(input_csv, result_json, register, env=None, headed=False):
             register(P())
             gate.wait(2)
             return {"ok": False, "error": "killed"}
@@ -371,7 +371,7 @@ class TestTypedDiagnosticAccount:
         seen = {}
         base = fake_runner_factory()
 
-        def runner(i, r, reg, env=None):
+        def runner(i, r, reg, env=None, headed=False):
             seen["env"] = env
             return base(i, r, reg)
 
@@ -404,7 +404,7 @@ class TestTypedDiagnosticAccount:
     def test_blank_uses_the_shared_account(self, make, tmp_path):
         seen = {}
         base = fake_runner_factory()
-        app = make(runner=lambda i, r, reg, env=None: (seen.update(env=env), base(i, r, reg))[1])
+        app = make(runner=lambda i, r, reg, env=None, headed=False: (seen.update(env=env), base(i, r, reg))[1])
         c = app.test_client()
         j = job_id_from(upload(c, sheet_bytes(tmp_path)))
         self.start_with(c, j)
@@ -431,6 +431,38 @@ class TestTypedDiagnosticAccount:
         self.start_with(c, j, super_user="D", super_password="p")
         c.post(f"/jobs/{j}/cancel", data={"csrf": csrf_of(c)})
         assert app.extensions["portal"]["worker"]._secrets == {}
+
+
+class TestBrowserChoice:
+    def run_with(self, make, tmp_path, **fields):
+        seen = {}
+        base = fake_runner_factory()
+        app = make(runner=lambda i, r, reg, env=None, headed=False: (seen.update(headed=headed), base(i, r, reg))[1])
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        c.post(f"/jobs/{j}/start", data={"csrf": csrf_of(c), **fields})
+        app.extensions["portal"]["worker"].run_pending()
+        return seen
+
+    def test_default_is_headless(self, make, tmp_path):
+        assert self.run_with(make, tmp_path)["headed"] is False
+
+    def test_the_user_can_ask_to_watch(self, make, tmp_path):
+        assert self.run_with(make, tmp_path, browser="show")["headed"] is True
+
+    def test_the_plan_page_offers_both(self, make, tmp_path):
+        c = make().test_client()
+        page = upload(c, sheet_bytes(tmp_path)).get_data(as_text=True)
+        assert 'value="show"' in page and 'value="hide"' in page
+
+
+class TestNavigation:
+    def test_plan_and_result_pages_link_back_home(self, make, tmp_path):
+        c = make().test_client()
+        r = upload(c, sheet_bytes(tmp_path))
+        assert "Back to home" in r.get_data(as_text=True)
+        j = job_id_from(r)
+        assert "Back to home" in c.get(f"/jobs/{j}").get_data(as_text=True)
 
 
 class TestSample:

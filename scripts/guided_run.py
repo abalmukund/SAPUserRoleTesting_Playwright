@@ -382,11 +382,18 @@ def run(args: argparse.Namespace) -> dict:
     if plan["mode"] == "none":
         return {"ok": False, "error": "No row is selected: set TestRun to Y on the rows to run.", "analysis": analysis}
 
-    command = build_command(plan, args.mode, args.workers, args.size)
+    headed = bool(getattr(args, "headed", False))
+    mode = args.mode
+    note = ""
+    if headed and (plan["mode"] if mode == "auto" else mode) == "parallel":
+        # Several visible windows fight over focus and defeat the point of watching.
+        mode, note = "sequential", "Watching the browser runs one row at a time, so this will take longer."
+    command = build_command(plan, mode, args.workers, args.size)
     session = datetime.now().strftime("%Y%m%d-%H%M%S")
     # Shown as `run.py <mode> ...`: the interpreter path is noise and machine-specific.
     shown = [Path(command[1]).name, *command[2:]]
-    outcome = {"ok": True, "session": session, "command": shown, "analysis": analysis}
+    outcome = {"ok": True, "session": session, "command": shown, "analysis": analysis,
+               "headed": headed, "note": note}
     if args.dry_run:
         outcome["dry_run"] = True
         return outcome
@@ -398,6 +405,11 @@ def run(args: argparse.Namespace) -> dict:
     no_prompt = getattr(args, "no_prompt", False)
     env = {**os.environ, "FIORI_INPUT_FILE": str(Path(args.input).resolve()),
            "FIORI_PROMPT": "0" if no_prompt else "1"}
+    if headed:
+        # pytest reads PYTEST_ADDOPTS in every process it starts, so this reaches
+        # the parallel and batch children without changing either runner.
+        extra = "--headed" + (f" --slowmo {int(args.slowmo)}" if getattr(args, "slowmo", 0) else "")
+        env["PYTEST_ADDOPTS"] = " ".join(filter(None, [os.environ.get("PYTEST_ADDOPTS", ""), extra]))
     flags = subprocess.CREATE_NEW_CONSOLE if (args.new_console and sys.platform == "win32") else 0
     started = time.time()
     code = subprocess.call(command, cwd=PROJECT_ROOT, env=env, creationflags=flags,
@@ -433,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--seconds-per-row", type=float, default=SECONDS_PER_ROW)
     r.add_argument("--new-console", action="store_true",
                    help="open a console window for the password prompt (Windows)")
+    r.add_argument("--headed", action="store_true", help="show the browser window (runs one row at a time)")
+    r.add_argument("--slowmo", type=int, default=0, help="with --headed, pause this many ms between actions")
     r.add_argument("--no-prompt", action="store_true",
                    help="unattended: never ask for a password (credentials must be in the environment)")
     r.add_argument("--dry-run", action="store_true", help="show the plan and the command; run nothing")
