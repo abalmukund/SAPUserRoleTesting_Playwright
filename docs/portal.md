@@ -80,3 +80,50 @@ are configured, for monitoring. It never returns a value.
 - Cancel stops the run and its browsers; rows already finished are lost from
   the result.
 - This has not yet been run against a live SAP system; try a small sheet first.
+
+## Example: nginx with single sign-on
+
+nginx terminates https and asks an SSO helper (for example
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) in front of your
+identity provider) who the caller is. Names below are placeholders.
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name portal.example.net;
+    ssl_certificate     /etc/nginx/tls/portal.crt;
+    ssl_certificate_key /etc/nginx/tls/portal.key;
+    client_max_body_size 6m;                  # the portal caps uploads at 5 MB
+
+    location /oauth2/ {                       # the SSO helper's own endpoints
+        proxy_pass http://127.0.0.1:4180;
+        proxy_set_header Host $host;
+    }
+    location = /oauth2/auth {
+        internal;
+        proxy_pass http://127.0.0.1:4180;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+    }
+    location / {
+        auth_request /oauth2/auth;
+        error_page 401 = /oauth2/sign_in;
+        auth_request_set $user $upstream_http_x_auth_request_email;
+
+        # Overwrite, never forward, whatever the browser sent.
+        proxy_set_header X-Forwarded-User  $user;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_pass http://runner-machine.example.net:8080;
+    }
+    location = /health { proxy_pass http://runner-machine.example.net:8080; }
+}
+```
+
+`proxy_set_header` replaces any value the browser supplied, which is what makes
+the header trustworthy. Firewall the runner's port so only the nginx host can
+reach it (`-ProxyAddress` in the installer script does this).
+
+If your organisation already has a standard way to publish internal web apps
+behind sign-in (an application gateway, an SSO reverse proxy), ask for the
+same thing: *"publish http://runner-machine:8080 over https, require sign-in,
+and pass the user's e-mail in the `X-Forwarded-User` header."*
