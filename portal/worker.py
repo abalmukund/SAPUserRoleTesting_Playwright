@@ -22,11 +22,12 @@ from . import store as st
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 GUIDED = PROJECT_ROOT / "scripts" / "guided_run.py"
 
-# runner(input_csv, result_json, register) -> guided_run's JSON outcome
-Runner = Callable[[Path, Path, Callable[[subprocess.Popen], None]], dict]
+# runner(input_csv, result_json, register, env) -> guided_run's JSON outcome.
+# `env` carries per-run credentials the user typed in; it is None otherwise.
+Runner = Callable[..., dict]
 
 
-def subprocess_runner(input_csv: Path, result_json: Path, register) -> dict:
+def subprocess_runner(input_csv: Path, result_json: Path, register, env=None) -> dict:
     command = [sys.executable, str(GUIDED), "run", "--input", str(input_csv),
                "--no-prompt", "--result-json", str(result_json)]
     kwargs: dict = {}
@@ -34,7 +35,7 @@ def subprocess_runner(input_csv: Path, result_json: Path, register) -> dict:
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    proc = subprocess.Popen(command, cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen(command, cwd=PROJECT_ROOT, env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
     register(proc)
     proc.wait()
@@ -64,6 +65,10 @@ class Worker:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._procs: dict[str, subprocess.Popen] = {}
+        # Diagnostic accounts typed in by users, keyed by job. Memory only:
+        # never written to the database, a file or a log, and dropped when the
+        # job ends, is cancelled, or the service restarts.
+        self._secrets: dict[str, dict[str, str]] = {}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -76,6 +81,14 @@ class Worker:
         self._wake.set()
         if self._thread:
             self._thread.join(timeout=5)
+
+    def hold_credentials(self, job_id: str, super_user: str, super_password: str) -> None:
+        with self._lock:
+            self._secrets[job_id] = {"FIORI_SUPER_USER": super_user, "FIORI_SUPER_PASSWORD": super_password}
+
+    def drop_credentials(self, job_id: str) -> None:
+        with self._lock:
+            self._secrets.pop(job_id, None)
 
     def notify(self) -> None:
         self._wake.set()
@@ -112,13 +125,16 @@ class Worker:
             with self._lock:
                 self._procs[job_id] = proc
 
+        with self._lock:
+            env = self._secrets.get(job_id)
         try:
-            outcome = self.runner(job_dir / "input.csv", job_dir / "outcome.json", register)
+            outcome = self.runner(job_dir / "input.csv", job_dir / "outcome.json", register, env)
         except Exception as exc:  # a crashed runner must not kill the worker
             outcome = {"ok": False, "error": f"The run could not be started ({type(exc).__name__})."}
         finally:
             with self._lock:
                 self._procs.pop(job_id, None)
+                self._secrets.pop(job_id, None)
             # The uploaded sheet may carry test-user passwords: it is needed
             # only while the run reads it, so remove it the moment the run ends.
             (job_dir / "input.csv").unlink(missing_ok=True)

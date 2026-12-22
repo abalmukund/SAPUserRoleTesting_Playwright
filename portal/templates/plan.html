@@ -13,6 +13,13 @@
   <p>Runs are done one at a time. If someone else is running, yours waits in line.</p>
   <form method="post" action="{{ url_for('start', job_id=job_id) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h3>Diagnostic account</h3>
+    <p>Used to read the authorisation and gateway logs after each check.
+    {% if shared %}Leave blank to use the service's shared account, or enter your own.
+    {% else %}Enter it here: the service has no shared account.{% endif %}
+    It is kept in memory for this run only, never saved.</p>
+    <p><label>User ID <input name="super_user" autocomplete="off"{% if not shared %} required{% endif %}></label></p>
+    <p><label>Password <input type="password" name="super_password" autocomplete="off"{% if not shared %} required{% endif %}></label></p>
     <button type="submit">Start the run</button>
   </form>
 </div>

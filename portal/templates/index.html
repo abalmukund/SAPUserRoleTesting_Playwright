@@ -3,8 +3,14 @@
 {% if problem %}<div class="card problem" role="alert">{{ problem }}</div>{% endif %}
 <div class="card">
   <h2>Start a new check</h2>
-  <p>Upload your input sheet (a .csv file). Do not put any passwords in it: the service
-  already holds the shared test and diagnostic accounts.</p>
+  <p>Upload your input sheet (a .csv file). <a href="{{ url_for('sample') }}">Download a sample sheet</a>
+  to see the columns.</p>
+  <ul>
+    <li>Fill in the <b>Test Password</b> column for each test user. It is used for this run only and the
+    uploaded file is deleted as soon as the run ends.</li>
+    <li>Do <b>not</b> add the diagnostic account (SuperUserID / SuperUserPassword): the service already holds it.</li>
+    <li>Set <b>TestRun</b> to Y on the rows you want to run.</li>
+  </ul>
   <form method="post" action="{{ url_for('analyse') }}" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="file" name="sheet" accept=".csv" required>

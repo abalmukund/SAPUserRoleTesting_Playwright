@@ -32,7 +32,7 @@ def sheet_bytes(tmp_path, n=5, **kw) -> bytes:
 
 
 def fake_runner_factory(log=None, delay=0.0, ok=True):
-    def runner(input_csv, result_json, register):
+    def runner(input_csv, result_json, register, env=None):
         if log is not None:
             log.append(("start", input_csv.parent.name))
         time.sleep(delay)
@@ -138,7 +138,9 @@ class TestUploadValidation:
         data = write_sheet(tmp_path / "p.csv", [row(1, **{"Test Password": "hunter2-xyz"})],
                            extra_columns=("Test Password",)).read_bytes()
         r = upload(make().test_client(), data)
-        assert r.status_code == 200 and "hunter2-xyz" not in r.get_data(as_text=True)
+        text = r.get_data(as_text=True)
+        assert r.status_code == 200 and "hunter2-xyz" not in text
+        assert "carries credentials" not in text  # expected here, so not a warning
 
     def test_a_blank_password_column_names_the_users_without_one(self, make, tmp_path, monkeypatch):
         monkeypatch.delenv("FIORI_DEFAULT_TEST_PASSWORD")
@@ -302,7 +304,7 @@ class TestQueue:
             pid = 1
             def poll(self): return None
 
-        def runner(input_csv, result_json, register):
+        def runner(input_csv, result_json, register, env=None):
             register(P())
             gate.wait(2)
             return {"ok": False, "error": "killed"}
@@ -356,14 +358,89 @@ class TestLifecycle:
 
 
 class TestReadiness:
-    def test_without_shared_credentials_nothing_can_start(self, make, tmp_path):
+    def test_health_reports_whether_a_shared_account_exists(self, make):
+        assert make(credentials_check=lambda: False).test_client().get("/health").get_json()[
+            "credentials_configured"] is False
+
+
+class TestTypedDiagnosticAccount:
+    def start_with(self, c, job_id, **fields):
+        return c.post(f"/jobs/{job_id}/start", data={"csrf": csrf_of(c), **fields})
+
+    def test_a_typed_account_reaches_the_run_but_nothing_else(self, make, tmp_path):
+        seen = {}
+        base = fake_runner_factory()
+
+        def runner(i, r, reg, env=None):
+            seen["env"] = env
+            return base(i, r, reg)
+
+        app = make(runner=runner, credentials_check=lambda: False)
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        assert self.start_with(c, j, super_user="DIAG1", super_password="s3cret-pw").status_code == 302
+        app.extensions["portal"]["worker"].run_pending()
+        assert seen["env"] == {"FIORI_SUPER_USER": "DIAG1", "FIORI_SUPER_PASSWORD": "s3cret-pw"}
+        assert app.extensions["portal"]["worker"]._secrets == {}
+        data = app.extensions["portal"]["jobs_dir"].parent
+        for f in data.rglob("*"):
+            if f.is_file():
+                assert b"s3cret-pw" not in f.read_bytes()
+        assert "s3cret-pw" not in c.get(f"/jobs/{j}").get_data(as_text=True)
+
+    def test_without_a_shared_account_one_must_be_typed(self, make, tmp_path):
         app = make(credentials_check=lambda: False)
         c = app.test_client()
-        r = upload(c, sheet_bytes(tmp_path))
-        assert "has not been given" in r.get_data(as_text=True)
-        assert start(c, job_id_from(r)).status_code == 503
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        r = self.start_with(c, j)
+        assert r.status_code == 400 and "no shared account" in r.get_data(as_text=True)
         assert app.extensions["portal"]["store"].counts() == {"draft": 1}
-        assert c.get("/health").get_json()["credentials_configured"] is False
+
+    def test_half_an_account_is_refused(self, make, tmp_path):
+        c = make().test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        assert self.start_with(c, j, super_user="DIAG1").status_code == 400
+
+    def test_blank_uses_the_shared_account(self, make, tmp_path):
+        seen = {}
+        base = fake_runner_factory()
+        app = make(runner=lambda i, r, reg, env=None: (seen.update(env=env), base(i, r, reg))[1])
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        self.start_with(c, j)
+        app.extensions["portal"]["worker"].run_pending()
+        assert seen["env"] is None
+
+    def test_a_typed_password_is_refused_over_plain_http(self, make, tmp_path):
+        app = make(auth="header:X-User")
+        c = app.test_client()
+        h = {"X-User": "a"}
+        data = {"csrf": csrf_of(c, h), "sheet": (io.BytesIO(sheet_bytes(tmp_path)), "a.csv")}
+        r = c.post("/analyse", data=data, content_type="multipart/form-data", headers=h,
+                   environ_overrides={"REMOTE_ADDR": "10.1.2.3"})
+        j = job_id_from(r)
+        r = c.post(f"/jobs/{j}/start", data={"csrf": csrf_of(c, h), "super_user": "D", "super_password": "p"},
+                   headers=h, environ_overrides={"REMOTE_ADDR": "10.1.2.3"})
+        assert r.status_code == 400 and "not encrypted" in r.get_data(as_text=True)
+        assert app.extensions["portal"]["worker"]._secrets == {}
+
+    def test_cancelling_a_queued_job_forgets_its_account(self, make, tmp_path):
+        app = make()
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        self.start_with(c, j, super_user="D", super_password="p")
+        c.post(f"/jobs/{j}/cancel", data={"csrf": csrf_of(c)})
+        assert app.extensions["portal"]["worker"]._secrets == {}
+
+
+class TestSample:
+    def test_the_sample_sheet_downloads_and_matches_the_instructions(self, make):
+        c = make().test_client()
+        r = c.get("/sample.csv")
+        assert r.status_code == 200 and b"Test Password" in r.data and b"TestRun" in r.data
+        page = c.get("/").get_data(as_text=True)
+        assert "sample sheet" in page and "Test Password" in page
+        assert "Do not put any passwords" not in page
 
 
 class TestHeaders:

@@ -112,15 +112,21 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         return job
 
     def ready_message() -> str | None:
-        if not credentials_check():
-            return ("The service has not been given its shared test and diagnostic "
-                    "accounts yet, so it cannot run anything. Please tell its owner.")
-        return None
+        return None  # the diagnostic account can be typed in per run; checked at Start
+
+    def shared_account() -> bool:
+        return bool(credentials_check())
+
+    def render_plan(job: dict, problem: str | None = None, status: int = 200):
+        target = jobs_dir / job["id"] / "input.csv"
+        a = guided_run.analyse_input(target, warn_about_credentials=False)
+        return render_template("plan.html", job_id=job["id"], a=a, plan=job["plan"], problem=problem,
+                               shared=shared_account()), status
 
     # --------------------------------------------------------------------- routes
     @app.get("/health")
     def health():
-        return {"ok": True, "jobs": store.counts(), "credentials_configured": bool(credentials_check())}
+        return {"ok": True, "jobs": store.counts(), "credentials_configured": shared_account()}
 
     @app.get("/")
     def index():
@@ -128,6 +134,18 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         for j in jobs:
             j["position"] = store.queue_position(j["id"])
         return render_template("index.html", jobs=jobs, problem=ready_message())
+
+    @app.get("/sample.csv")
+    def sample():
+        from flask import Response
+        text = ("TestID,TestRun,Test User ID,Test Password,Business role,System,Client,URL,"
+                "Fiori App ID,Fiori App Name,SearchAppName\r\n"
+                "Test1,Y,TESTUSER1,<password for TESTUSER1>,Example Role,EXA,200,"
+                "https://sap.example.net:8011/sap/bc/ui2/flp,F0001,Example App,Example App\r\n"
+                "Test2,Y,TESTUSER2,<password for TESTUSER2>,Example Role,EXA,200,"
+                "https://sap.example.net:8011/sap/bc/ui2/flp,F0002,Another App,Another App\r\n")
+        return Response(text, mimetype="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=UserRole_Input.sample.csv"})
 
     @app.post("/analyse")
     def analyse():
@@ -142,7 +160,7 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         scratch.mkdir()
         target = scratch / "input.csv"
         upload.save(target)
-        analysis = guided_run.analyse_input(target)
+        analysis = guided_run.analyse_input(target, warn_about_credentials=False)
         problems: list[str] = []
         if not analysis.get("ok"):
             problems.append(str(analysis.get("error") or "The sheet could not be read."))
@@ -170,19 +188,32 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         job_id = store.create(g.owner, analysis["plan"], analysis["rows_selected"])
         scratch.rename(jobs_dir / job_id)
         return render_template("plan.html", job_id=job_id, a=analysis, plan=analysis["plan"],
-                               problem=ready_message())
+                               problem=None, shared=shared_account())
 
     @app.post("/jobs/<job_id>/start")
     def start(job_id):
         job = mine(job_id)
-        message = ready_message()
-        if message:
-            return render_template("job.html", job=job, position=0, problem=message), 503
+        if job["status"] != st.DRAFT:
+            return redirect(url_for("show", job_id=job_id))
+        user = request.form.get("super_user", "").strip()
+        password = request.form.get("super_password", "")
+        typed = bool(user or password)
+        if typed and not (user and password):
+            return render_plan(job, "Enter both the diagnostic user ID and its password, or leave both blank.", 400)
+        if typed and not secure_request():
+            return render_plan(job, "This connection is not encrypted (https), so a password cannot be "
+                                    "sent. Ask the service owner to enable https.", 400)
+        if not typed and not shared_account():
+            return render_plan(job, "Enter the diagnostic user ID and password for this run: the service "
+                                    "has no shared account.", 400)
         if store.count_active(g.owner) >= max_queued:
             return render_template("job.html", job=job, position=0,
                                    problem=f"You already have {max_queued} runs waiting or running. "
                                            "Please wait for one to finish."), 429
+        if typed:
+            worker.hold_credentials(job_id, user, password)
         if not store.transition(job_id, (st.DRAFT,), st.QUEUED):
+            worker.drop_credentials(job_id)
             return redirect(url_for("show", job_id=job_id))
         worker.notify()
         return redirect(url_for("show", job_id=job_id))
@@ -199,6 +230,7 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         if job["status"] in (st.DRAFT, st.QUEUED):
             if store.transition(job_id, (st.DRAFT, st.QUEUED), st.CANCELLED, error="Cancelled by the user."):
                 (jobs_dir / job_id / "input.csv").unlink(missing_ok=True)  # may hold passwords
+                worker.drop_credentials(job_id)
         elif job["status"] == st.RUNNING:
             worker.cancel_running(job_id)
         return redirect(url_for("show", job_id=job_id))

@@ -8,6 +8,14 @@ press **Start**, and download one result sheet.
 browser -> reverse proxy (sign-in) -> portal -> one run at a time -> suite -> SAP
 ```
 
+## Simplest use: on your own computer
+
+Each person can run the portal on their own machine, with no proxy, no sign-in
+and no shared service: see the quick start in the [README](../README.md). It
+listens on `127.0.0.1` only, so nobody else can reach it, and the diagnostic
+account is typed on the plan page. Everything below this section is for the
+shared-machine set-up.
+
 ## What it does and does not do
 
 - Reads the sheet and shows a plain-language plan (rows, users, suggested mode,
@@ -20,8 +28,13 @@ browser -> reverse proxy (sign-in) -> portal -> one run at a time -> suite -> SA
   shown, and the uploaded sheet is deleted the moment the run ends or is
   cancelled; never-started drafts are removed after a day. Optionally set
   `FIORI_DEFAULT_TEST_PASSWORD` on the server as a fallback for blank cells.
-- Refuses a sheet that carries the diagnostic account (`SuperUserID` /
-  `SuperUserPassword`): that account lives on the server only.
+- **The diagnostic account** is either the server's shared one
+  (`FIORI_SUPER_USER` / `FIORI_SUPER_PASSWORD`) or one the person types on the
+  plan page before pressing Start. A typed account is used for that run only,
+  held in memory (never in the database, a file or a log), sent only over
+  https, and forgotten when the run ends, is cancelled, or the service
+  restarts. Sheets themselves must not carry `SuperUserID` /
+  `SuperUserPassword` columns.
 - Shows results only to the person who uploaded them. Another person's job
   looks like it does not exist (404).
 - Keeps uploads and results for 14 days, then deletes them.
@@ -31,9 +44,9 @@ browser -> reverse proxy (sign-in) -> portal -> one run at a time -> suite -> SA
 
 1. `pip install -r requirements.txt -r requirements-web.txt` and
    `python -m playwright install chromium`.
-2. Put the diagnostic account in the **server's** environment or `.env` (never
-   in the repo): `FIORI_SUPER_USER` and `FIORI_SUPER_PASSWORD`. Without both the
-   portal starts but refuses runs.
+2. Optionally put a shared diagnostic account in the **server's** environment
+   or `.env` (never in the repo): `FIORI_SUPER_USER` and `FIORI_SUPER_PASSWORD`.
+   Without it, each person must type one when starting a run.
 3. Check the suite first with `python run.py check`.
 4. Start it: `python scripts/serve_portal.py` (127.0.0.1:8080, no sign-in,
    testing only).
@@ -84,7 +97,7 @@ are configured, for monitoring. It never returns a value.
 ## Example: nginx with single sign-on
 
 nginx terminates https and asks an SSO helper (for example
-[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) in front of your
+oauth2-proxy in front of your
 identity provider) who the caller is. Names below are placeholders.
 
 ```nginx

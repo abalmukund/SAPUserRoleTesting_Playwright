@@ -190,7 +190,8 @@ def recommend(selected: list[RoleCase], seconds_per_row: float = SECONDS_PER_ROW
     }
 
 
-def analyse_input(path: Path, seconds_per_row: float = SECONDS_PER_ROW) -> dict:
+def analyse_input(path: Path, seconds_per_row: float = SECONDS_PER_ROW,
+                  warn_about_credentials: bool = True) -> dict:
     """Read a sheet and describe it, without running anything."""
     path = Path(path)
     if not path.is_file():
@@ -210,7 +211,7 @@ def analyse_input(path: Path, seconds_per_row: float = SECONDS_PER_ROW) -> dict:
     if blank:
         warnings.append(f"{len(blank)} selected row(s) lack a URL or an app name/ID (first: {blank[:5]}).")
     carried = creds.sheet_sources(cases)
-    if carried:
+    if carried and warn_about_credentials:
         warnings.append(
             f"The sheet itself carries credentials ({', '.join(sorted(carried))}). Remove those "
             "columns: a sheet should be a test matrix, not a password file, and it will be "
