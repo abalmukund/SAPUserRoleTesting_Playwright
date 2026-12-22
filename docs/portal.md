@@ -100,7 +100,7 @@ your own account; the suite pins each session to the intended SAP user by
 sending that user's credentials itself, so the correct user is used either way.
 On a small screen (narrower than about 1600 px) a maximised window can make
 Fiori collapse its tiles and search box, so use the background option for
-results you will rely on. A window can only appear on
+results you will rely on. **Certificate box.** In a visible window Chromium may show "Select a certificate" when the SAP server asks for a client certificate. Click **Cancel**: OK offers your own Windows certificate, which can sign you in as yourself instead of the test user. Headless runs never show the box and never offer a certificate. A window can only appear on
 the desktop of the account running the portal: use it when the portal runs on
 your own computer, not on a shared server or a service with no desktop.
 
