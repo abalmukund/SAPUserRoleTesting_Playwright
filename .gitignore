@@ -50,3 +50,6 @@ desktop.ini
 
 # Dependency downloads for an offline install.
 wheels/
+
+# web portal job store (uploads and results)
+portal_data/

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block body %}
+{% if problem %}<div class="card problem" role="alert">{{ problem }}</div>{% endif %}
+<div class="card">
+  <h2>Your sheet looks readable</h2>
+  <ul>
+    <li>{{ a.rows_selected }} of {{ a.rows_total }} rows are marked to run.</li>
+    <li>{{ a.users }} test user(s), {{ a.apps }} app(s).</li>
+    <li>Suggested way to run: <b>{{ plan.mode }}</b>{% if plan.estimate_hours %}, about {{ plan.estimate_hours }} hour(s){% endif %}.</li>
+  </ul>
+  <p>{{ plan.why }}</p>
+  {% for w in a.warnings %}<p class="card note">{{ w }}</p>{% endfor %}
+  <p>Runs are done one at a time. If someone else is running, yours waits in line.</p>
+  <form method="post" action="{{ url_for('start', job_id=job_id) }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h3>Diagnostic account</h3>
+    <p>Used to read the authorisation and gateway logs after each check.
+    {% if shared %}Leave blank to use the service's shared account, or enter your own.
+    {% else %}Enter it here: the service has no shared account.{% endif %}
+    It is kept in memory for this run only, never saved.</p>
+    <p><label>User ID <input name="super_user" autocomplete="off"{% if not shared %} required{% endif %}></label></p>
+    <p><label>Password <input type="password" name="super_password" autocomplete="off"{% if not shared %} required{% endif %}></label></p>
+    <button type="submit">Start the run</button>
+  </form>
+</div>
+{% endblock %}

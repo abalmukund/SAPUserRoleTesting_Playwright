@@ -21,6 +21,27 @@ python run.py check                                              # verify setup
 python run.py sequential
 ```
 
+## Quick start on your own computer (web page, no command-line runs)
+
+Everyone in the team can run the checks from their own machine; nothing is shared.
+
+```
+git clone <this repository>
+cd <folder>
+pip install -r requirements.txt -r requirements-web.txt
+python -m playwright install chromium
+python scripts/serve_portal.py
+```
+
+Then open **http://127.0.0.1:8080**, download the sample sheet, fill it in
+(including each test user's password in `Test Password`), upload it, check the
+plan, type your diagnostic user ID and password, press **Start**, and download
+the result sheet when it finishes. Passwords are used for that run only: the
+uploaded sheet is deleted when the run ends and the diagnostic password is kept
+in memory only. The page works on `127.0.0.1`, so it is reachable from your
+machine only. Details and limits: [docs/portal.md](docs/portal.md). Prefer the
+terminal? See [Run it](#run-it).
+
 ## Requirements
 
 * Python 3.11+
@@ -229,6 +250,7 @@ worth the ten minutes. When something does go wrong,
 | [docs/gotchas.md](docs/gotchas.md) | Specific wrong results, and what caused them |
 | [docs/development.md](docs/development.md) | Working on the suite; the offline test suite |
 | [docs/copilot-studio-agent.md](docs/copilot-studio-agent.md) | Starting a run from a Copilot Studio agent without a password ever passing through the chat |
+| [docs/portal.md](docs/portal.md) | A shared web front door: upload a sheet, press Start, download one result sheet, with the shared accounts kept on the server |
 
 ## Layout
 
@@ -271,7 +293,7 @@ works for yours. Run it before your first push.
 python -m pytest tests/ --ignore=tests/test_user_role_authorization.py
 ```
 
-523 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
+563 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
 loader, the credential resolution, the tile matching and the report format are
 all tested against captured screen text and captured tile markup. See
 [docs/development.md](docs/development.md).

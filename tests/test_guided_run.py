@@ -323,7 +323,7 @@ class TestSummarise:
 class TestRun:
     def args(self, sheet, **over):
         base = dict(input=str(sheet), mode="auto", workers=0, size=0, seconds_per_row=gr.SECONDS_PER_ROW,
-                    new_console=False, dry_run=False, result_json="")
+                    new_console=False, dry_run=False, result_json="", no_prompt=False)
         return type("Args", (), {**base, **over})
 
     def test_a_dry_run_launches_nothing(self, tmp_path, monkeypatch):
@@ -350,7 +350,7 @@ class TestRun:
         sheet = write_sheet(tmp_path / "in.csv", [row(i) for i in range(1, 6)])
         seen = {}
 
-        def fake_call(command, cwd=None, env=None, creationflags=0):
+        def fake_call(command, cwd=None, env=None, creationflags=0, stdin=None):
             seen.update(command=command, env=env)
             write_part(tmp_path / "Output", "UserRole_Result_20260101-090000.csv", [f"Test{i}" for i in range(1, 6)])
             return 1
@@ -368,6 +368,24 @@ class TestRun:
         assert not any("password" in part.lower() for part in seen["command"])
         assert result["ok"] and result["collected"]["rows"] == 5
         assert result["child_exit_code"] == 1  # non-zero is normal; rows are the measure
+
+    def test_unattended_never_prompts_and_closes_stdin(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(gr, "PROJECT_ROOT", tmp_path)
+        (tmp_path / "Output").mkdir()
+        sheet = write_sheet(tmp_path / "in.csv", [row(i) for i in range(1, 6)])
+        seen = {}
+
+        def fake_call(command, cwd=None, env=None, creationflags=0, stdin=None):
+            seen.update(env=env, stdin=stdin)
+            write_part(tmp_path / "Output", "UserRole_Result_20260101-090000.csv", [f"Test{i}" for i in range(1, 6)])
+            return 0
+
+        monkeypatch.setattr(gr.subprocess, "call", fake_call)
+
+        gr.run(self.args(sheet, no_prompt=True))
+
+        assert seen["env"]["FIORI_PROMPT"] == "0"
+        assert seen["stdin"] == gr.subprocess.DEVNULL
 
     def test_a_run_that_writes_nothing_is_reported_as_failed(self, tmp_path, monkeypatch):
         monkeypatch.setattr(gr, "PROJECT_ROOT", tmp_path)
