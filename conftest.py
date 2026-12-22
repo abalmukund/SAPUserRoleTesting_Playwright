@@ -240,6 +240,9 @@ def pytest_configure(config):
 
     if config.getoption("headed", default=False):
         os.environ["FIORI_MAXIMIZED"] = "1"
+        from fiori import cert_dialog
+
+        cert_dialog.start()
 
 
 @pytest.fixture(scope="session")
