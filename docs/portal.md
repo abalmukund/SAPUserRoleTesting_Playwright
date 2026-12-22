@@ -94,7 +94,13 @@ are configured, for monitoring. It never returns a value.
 The plan page lets each person choose **run in the background** (default,
 headless, can run in parallel) or **show the browser window** (headed, slowed a
 little so it can be followed). Watching forces one row at a time, because
-several windows fight over focus, so it is slower. A window can only appear on
+several windows fight over focus, so it is slower. The window opens **maximised** in an incognito browser (a fresh, empty profile
+each run). Incognito alone does not stop Windows single sign-on from offering
+your own account; the suite pins each session to the intended SAP user by
+sending that user's credentials itself, so the correct user is used either way.
+On a small screen (narrower than about 1600 px) a maximised window can make
+Fiori collapse its tiles and search box, so use the background option for
+results you will rely on. A window can only appear on
 the desktop of the account running the portal: use it when the portal runs on
 your own computer, not on a shared server or a service with no desktop.
 

@@ -18,6 +18,7 @@ context is belt-and-braces on top of it.
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Iterator
@@ -52,6 +53,31 @@ VIEWPORT = {"width": 1680, "height": 1050}
 # session to the intended user is the Basic-auth priming in fiori/whoami.py.
 # Do not remove that on the assumption incognito covers it.
 INCOGNITO_LAUNCH_ARGS = ["--incognito"]
+
+# A visible run (--headed) opens maximised, so the person watching sees the page
+# at the size of their screen. conftest sets this variable when --headed is on.
+MAXIMIZED_ENV = "FIORI_MAXIMIZED"
+MAXIMIZED_LAUNCH_ARGS = ["--start-maximized"]
+
+
+def maximized() -> bool:
+    return os.environ.get(MAXIMIZED_ENV, "") == "1"
+
+
+def launch_args() -> list[str]:
+    """Chromium flags for this run: incognito always, maximised when watching."""
+    return [*INCOGNITO_LAUNCH_ARGS, *(MAXIMIZED_LAUNCH_ARGS if maximized() else [])]
+
+
+def viewport_options() -> dict:
+    """Fixed viewport for headless runs; the real window size when maximised.
+
+    Headless needs a fixed size because Fiori's responsive layout hides tiles
+    and the shell search on narrow viewports. A maximised window on a screen
+    narrower than about 1600 px can trigger that same collapse, so on a small
+    screen prefer a headless run for results you will rely on.
+    """
+    return {"no_viewport": True} if maximized() else {"viewport": VIEWPORT}
 
 
 @dataclass
@@ -138,7 +164,7 @@ def _new_context(
         "ignore_https_errors": config.ignore_https_errors,
         # Fiori's responsive layout hides tiles and the shell search on narrow
         # viewports, which would change what "the tile is missing" means.
-        "viewport": VIEWPORT,
+        **viewport_options(),
         "locale": "en-US",
     }
     if user and password:
