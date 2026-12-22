@@ -22,7 +22,9 @@ import guided_run  # noqa: E402
 from fiori import credentials as creds  # noqa: E402
 from fiori.cases import load_cases  # noqa: E402
 
-CENTRAL = (creds.TEST_PASSWORD_ENV, creds.SUPER_USER_ENV, creds.SUPER_PASSWORD_ENV)
+# The diagnostic account is always central. Test-user passwords come from the
+# sheet's "Test Password" column (users differ); a shared default is optional.
+CENTRAL = (creds.SUPER_USER_ENV, creds.SUPER_PASSWORD_ENV)
 MAX_UPLOAD = 5 * 1024 * 1024
 
 
@@ -33,7 +35,7 @@ def central_credentials_present() -> bool:
 def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[str] | None = None,
                secret: str | None = None, runner=None, max_queued: int = 3,
                retention_days: int = 14, credentials_check=central_credentials_present,
-               start_worker: bool = True) -> Flask:
+               start_worker: bool = True, require_https_for_passwords: bool = True) -> Flask:
     """auth: 'none' (loopback testing) or 'header:<Name>' (behind a trusted proxy)."""
     data = Path(data_dir)
     jobs_dir = data / "jobs"
@@ -53,7 +55,7 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
 
     def purge() -> int:
         removed = 0
-        for job_id in store.expired(time.time() - retention_days * 86400):
+        for job_id in store.expired(time.time() - retention_days * 86400, time.time() - 86400):
             shutil.rmtree(jobs_dir / job_id, ignore_errors=True)
             store.delete(job_id)
             removed += 1
@@ -95,6 +97,13 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         resp.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'"
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    def secure_request() -> bool:
+        if not require_https_for_passwords or request.is_secure:
+            return True
+        if header and request.headers.get("X-Forwarded-Proto", "").lower() == "https":
+            return True
+        return request.remote_addr in ("127.0.0.1", "::1") and not request.headers.get("X-Forwarded-For")
 
     def mine(job_id: str) -> dict:
         job = store.get(job_id) if job_id.isalnum() else None
@@ -138,10 +147,21 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         if not analysis.get("ok"):
             problems.append(str(analysis.get("error") or "The sheet could not be read."))
         else:
-            carried = creds.sheet_sources(load_cases(target))
-            if carried:
-                problems.append("This sheet contains passwords or account IDs. Remove those columns "
-                                "(the service already holds the shared accounts) and upload it again.")
+            cases = load_cases(target)
+            carried = creds.sheet_sources(cases)
+            if creds.SUPER_USER in carried or creds.SUPER_PASSWORD in carried:
+                problems.append("This sheet contains diagnostic-account columns (SuperUserID / "
+                                "SuperUserPassword). Remove them: the service holds that account.")
+            selected = [c for c in cases if c.should_run]
+            if creds.TEST_PASSWORD in carried and not secure_request():
+                problems.append("This sheet has test-user passwords, but this connection is not "
+                                "encrypted (https). Ask the service owner to enable https.")
+            if not os.environ.get(creds.TEST_PASSWORD_ENV):
+                lacking = sorted({c.user for c in selected if not c.password})
+                if lacking:
+                    problems.append("The 'Test Password' column is empty for: "
+                                    + ", ".join(lacking[:8]) + (" ..." if len(lacking) > 8 else "")
+                                    + ". Fill it in and upload again.")
             if analysis["plan"]["mode"] == "none":
                 problems.append("No row is selected. Set TestRun to Y on the rows you want to run.")
         if problems:
@@ -177,7 +197,8 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
     def cancel(job_id):
         job = mine(job_id)
         if job["status"] in (st.DRAFT, st.QUEUED):
-            store.transition(job_id, (st.DRAFT, st.QUEUED), st.CANCELLED, error="Cancelled by the user.")
+            if store.transition(job_id, (st.DRAFT, st.QUEUED), st.CANCELLED, error="Cancelled by the user."):
+                (jobs_dir / job_id / "input.csv").unlink(missing_ok=True)  # may hold passwords
         elif job["status"] == st.RUNNING:
             worker.cancel_running(job_id)
         return redirect(url_for("show", job_id=job_id))

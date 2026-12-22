@@ -15,8 +15,13 @@ browser -> reverse proxy (sign-in) -> portal -> one run at a time -> suite -> SA
 - Runs **one job at a time**. Every job drives the same launchpad with the same
   shared accounts and writes to the same `Output/` folder, so overlapping jobs
   would sign each other out. Others wait in line; each person may have 3 active.
-- Refuses a sheet that carries passwords or account IDs. The accounts live on
-  the server, never in the browser or the sheet.
+- **Test-user passwords come from the sheet's `Test Password` column** (users
+  can differ). They are accepted only over https (or loopback), are never
+  shown, and the uploaded sheet is deleted the moment the run ends or is
+  cancelled; never-started drafts are removed after a day. Optionally set
+  `FIORI_DEFAULT_TEST_PASSWORD` on the server as a fallback for blank cells.
+- Refuses a sheet that carries the diagnostic account (`SuperUserID` /
+  `SuperUserPassword`): that account lives on the server only.
 - Shows results only to the person who uploaded them. Another person's job
   looks like it does not exist (404).
 - Keeps uploads and results for 14 days, then deletes them.
@@ -26,9 +31,9 @@ browser -> reverse proxy (sign-in) -> portal -> one run at a time -> suite -> SA
 
 1. `pip install -r requirements.txt -r requirements-web.txt` and
    `python -m playwright install chromium`.
-2. Put the shared accounts in the **server's** environment or `.env` (never in
-   the repo): `FIORI_DEFAULT_TEST_PASSWORD`, `FIORI_SUPER_USER`,
-   `FIORI_SUPER_PASSWORD`. Without all three the portal starts but refuses runs.
+2. Put the diagnostic account in the **server's** environment or `.env` (never
+   in the repo): `FIORI_SUPER_USER` and `FIORI_SUPER_PASSWORD`. Without both the
+   portal starts but refuses runs.
 3. Check the suite first with `python run.py check`.
 4. Start it: `python scripts/serve_portal.py` (127.0.0.1:8080, no sign-in,
    testing only).
@@ -43,6 +48,9 @@ name, then start it with:
 python scripts/serve_portal.py --auth header:X-Forwarded-User --host 0.0.0.0
 ```
 
+Because sheets carry passwords, the proxy must terminate **https** and send
+`X-Forwarded-Proto: https`; otherwise sheets with passwords are refused.
+
 The header is trusted completely, so **the proxy must be the only way in**
 (firewall the port). The server refuses a network address with `--auth none`.
 
@@ -55,7 +63,8 @@ The header is trusted completely, so **the proxy must be the only way in**
 
 ## Running it as a service
 
-Use the Windows Task Scheduler ("at startup", run whether the user is logged on
+`scripts/install_portal_service.ps1` (run once, elevated) registers a startup
+task and optionally a firewall rule limited to the proxy's address. Or use the Windows Task Scheduler ("at startup", run whether the user is logged on
 or not) or a service wrapper such as NSSM, running
 `python scripts/serve_portal.py --auth header:... --host ...` in the repo folder
 as an account that holds the credentials. If the service restarts mid-run, that

@@ -48,8 +48,9 @@ def fake_runner_factory(log=None, delay=0.0, ok=True):
 
 
 @pytest.fixture
-def make(tmp_path):
+def make(tmp_path, monkeypatch):
     apps = []
+    monkeypatch.setenv("FIORI_DEFAULT_TEST_PASSWORD", "x-shared-default")
 
     def build(**kw):
         kw.setdefault("runner", fake_runner_factory())
@@ -125,12 +126,52 @@ class TestUploadValidation:
         r = c.post("/analyse", data={"csrf": csrf_of(c)})
         assert r.status_code == 400
 
-    def test_a_sheet_carrying_a_password_is_refused_without_echoing_it(self, make, tmp_path):
+    def test_diagnostic_account_columns_are_refused_without_echoing_them(self, make, tmp_path):
+        data = write_sheet(tmp_path / "p.csv", [row(1, **{"SuperUserPassword": "hunter2-xyz"})],
+                           extra_columns=("SuperUserPassword",)).read_bytes()
+        r = upload(make().test_client(), data)
+        text = r.get_data(as_text=True)
+        assert r.status_code == 400 and "diagnostic" in text and "hunter2-xyz" not in text
+
+    def test_per_user_passwords_are_accepted_and_never_echoed(self, make, tmp_path, monkeypatch):
+        monkeypatch.delenv("FIORI_DEFAULT_TEST_PASSWORD")
         data = write_sheet(tmp_path / "p.csv", [row(1, **{"Test Password": "hunter2-xyz"})],
                            extra_columns=("Test Password",)).read_bytes()
         r = upload(make().test_client(), data)
-        text = r.get_data(as_text=True)
-        assert r.status_code == 400 and "passwords" in text and "hunter2-xyz" not in text
+        assert r.status_code == 200 and "hunter2-xyz" not in r.get_data(as_text=True)
+
+    def test_a_blank_password_column_names_the_users_without_one(self, make, tmp_path, monkeypatch):
+        monkeypatch.delenv("FIORI_DEFAULT_TEST_PASSWORD")
+        r = upload(make().test_client(), sheet_bytes(tmp_path))
+        assert r.status_code == 400 and "TESTUSER1" in r.get_data(as_text=True)
+
+    def test_passwords_over_an_unencrypted_network_connection_are_refused(self, make, tmp_path):
+        data = write_sheet(tmp_path / "p.csv", [row(1, **{"Test Password": "pw"})],
+                           extra_columns=("Test Password",)).read_bytes()
+        c = make(auth="header:X-User").test_client()
+        h = {"X-User": "a"}
+        r = c.post("/analyse", data={"csrf": csrf_of(c, h), "sheet": (io.BytesIO(data), "a.csv")},
+                   content_type="multipart/form-data", headers=h, environ_overrides={"REMOTE_ADDR": "10.1.2.3"})
+        assert r.status_code == 400 and "not encrypted" in r.get_data(as_text=True)
+        r = c.post("/analyse", data={"csrf": csrf_of(c, h), "sheet": (io.BytesIO(data), "a.csv")},
+                   content_type="multipart/form-data", headers={**h, "X-Forwarded-Proto": "https"},
+                   environ_overrides={"REMOTE_ADDR": "10.1.2.3"})
+        assert r.status_code == 200
+
+    def test_the_uploaded_sheet_is_deleted_when_the_run_ends(self, make, tmp_path):
+        app = make()
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        start(c, j)
+        app.extensions["portal"]["worker"].run_pending()
+        assert not (app.extensions["portal"]["jobs_dir"] / j / "input.csv").exists()
+
+    def test_cancelling_before_the_run_deletes_the_sheet(self, make, tmp_path):
+        app = make()
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        c.post(f"/jobs/{j}/cancel", data={"csrf": csrf_of(c)})
+        assert not (app.extensions["portal"]["jobs_dir"] / j / "input.csv").exists()
 
     def test_nothing_selected_is_refused(self, make, tmp_path):
         data = write_sheet(tmp_path / "n.csv", [row(1, run="N")]).read_bytes()

@@ -107,11 +107,14 @@ class Store:
                  "Please submit it again.", RUNNING))
         return cur.rowcount
 
-    def expired(self, cutoff: float) -> list[str]:
+    def expired(self, cutoff: float, draft_cutoff: float | None = None) -> list[str]:
+        """Finished jobs past `cutoff`; never-started drafts past the shorter `draft_cutoff`."""
+        draft_cutoff = cutoff if draft_cutoff is None else draft_cutoff
         with self._lock:
             return [r["id"] for r in self._db.execute(
-                "SELECT id FROM jobs WHERE status NOT IN (?,?) AND COALESCE(finished, created) < ?",
-                (QUEUED, RUNNING, cutoff))]
+                "SELECT id FROM jobs WHERE (status NOT IN (?,?,?) AND COALESCE(finished, created) < ?)"
+                " OR (status=? AND created < ?)",
+                (QUEUED, RUNNING, DRAFT, cutoff, DRAFT, draft_cutoff))]
 
     def delete(self, job_id: str) -> None:
         with self._lock, self._db:

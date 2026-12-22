@@ -119,6 +119,9 @@ class Worker:
         finally:
             with self._lock:
                 self._procs.pop(job_id, None)
+            # The uploaded sheet may carry test-user passwords: it is needed
+            # only while the run reads it, so remove it the moment the run ends.
+            (job_dir / "input.csv").unlink(missing_ok=True)
 
         report = ((outcome.get("collected") or {}).get("report")) if isinstance(outcome, dict) else None
         if outcome.get("ok") and report and Path(report).is_file():
