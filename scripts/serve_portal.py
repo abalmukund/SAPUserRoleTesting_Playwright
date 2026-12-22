@@ -44,8 +44,10 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(args.data_dir, auth=args.auth, allowed_users=users,
                      secret=os.environ.get("FIORI_WEB_SECRET"), retention_days=args.retention_days)
     if not central_credentials_present():
-        print("Warning: set " + ", ".join(CENTRAL) + " on this machine; runs are refused until then.",
-              file=sys.stderr)
+        print("Note: no shared diagnostic account is set (" + ", ".join(CENTRAL) + "), so each "
+              "run asks for one on the page. That is fine for personal use.")
+    print(f"Open http://{args.host}:{args.port} in your browser. Keep this window open: "
+          "closing it stops the server and any run in progress.", flush=True)
     try:
         from waitress import serve
         serve(app, host=args.host, port=args.port, threads=8)

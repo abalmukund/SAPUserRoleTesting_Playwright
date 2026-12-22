@@ -33,7 +33,10 @@ python -m playwright install chromium
 python scripts/serve_portal.py
 ```
 
-Then open **http://127.0.0.1:8080**, download the sample sheet, fill it in
+Leave that window **open** while you work: closing it stops the server and any
+run in progress (a stopped run shows as "did not complete"; upload and start it
+again). A line saying no shared diagnostic account is set is normal for personal
+use. Then open **http://127.0.0.1:8080**, download the sample sheet, fill it in
 (including each test user's password in `Test Password`), upload it, check the
 plan, type your diagnostic user ID and password, press **Start**, and download
 the result sheet when it finishes. Passwords are used for that run only: the
