@@ -13,7 +13,10 @@ browser -> reverse proxy (sign-in) -> portal -> one run at a time -> suite -> SA
 Each person can run the portal on their own machine, with no proxy, no sign-in
 and no shared service: see the quick start in the [README](../README.md). It
 listens on `127.0.0.1` only, so nobody else can reach it, and the diagnostic
-account is typed on the plan page. Everything below this section is for the
+account is typed on the plan page. To survive an accidental closure of the window, use
+`python scripts/portal_ctl.py start` (also `status`, `stop`): it runs detached
+with no window and logs to `portal_data/portal.log`. It does not survive logging
+off or a reboot; `scripts/install_portal_service.ps1` does. Everything below this section is for the
 shared-machine set-up.
 
 ## What it does and does not do

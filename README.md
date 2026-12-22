@@ -33,7 +33,13 @@ python -m playwright install chromium
 python scripts/serve_portal.py
 ```
 
-Then open **http://127.0.0.1:8080**, download the sample sheet, fill it in
+Leave that window **open** while you work: closing it stops the server and any
+run in progress (a stopped run shows as "did not complete"; upload and start it
+again). To keep it running even if you close the window, start it in the
+background instead: `python scripts/portal_ctl.py start` (then `status` or
+`stop`; the log is `portal_data/portal.log`). That survives closing the window,
+not logging off or a reboot. A line saying no shared diagnostic account is set is normal for personal
+use. Then open **http://127.0.0.1:8080**, download the sample sheet, fill it in
 (including each test user's password in `Test Password`), upload it, check the
 plan, type your diagnostic user ID and password, press **Start**, and download
 the result sheet when it finishes. Passwords are used for that run only: the
@@ -293,7 +299,7 @@ works for yours. Run it before your first push.
 python -m pytest tests/ --ignore=tests/test_user_role_authorization.py
 ```
 
-563 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
+569 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
 loader, the credential resolution, the tile matching and the report format are
 all tested against captured screen text and captured tile markup. See
 [docs/development.md](docs/development.md).
