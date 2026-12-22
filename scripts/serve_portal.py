@@ -46,8 +46,9 @@ def main(argv: list[str] | None = None) -> int:
     if not central_credentials_present():
         print("Note: no shared diagnostic account is set (" + ", ".join(CENTRAL) + "), so each "
               "run asks for one on the page. That is fine for personal use.")
-    print(f"Open http://{args.host}:{args.port} in your browser. Keep this window open: "
-          "closing it stops the server and any run in progress.", flush=True)
+    keep = " Keep this window open: closing it stops the server and any run in progress." \
+        if sys.stdout and sys.stdout.isatty() else ""
+    print(f"Open http://{args.host}:{args.port} in your browser.{keep}", flush=True)
     try:
         from waitress import serve
         serve(app, host=args.host, port=args.port, threads=8)
