@@ -229,6 +229,7 @@ worth the ten minutes. When something does go wrong,
 | [docs/gotchas.md](docs/gotchas.md) | Specific wrong results, and what caused them |
 | [docs/development.md](docs/development.md) | Working on the suite; the offline test suite |
 | [docs/copilot-studio-agent.md](docs/copilot-studio-agent.md) | Starting a run from a Copilot Studio agent without a password ever passing through the chat |
+| [docs/portal.md](docs/portal.md) | A shared web front door: upload a sheet, press Start, download one result sheet, with the shared accounts kept on the server |
 
 ## Layout
 
@@ -271,7 +272,7 @@ works for yours. Run it before your first push.
 python -m pytest tests/ --ignore=tests/test_user_role_authorization.py
 ```
 
-523 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
+551 of them, and none need a SAP system: the ALV and Dynpro parsing, the input
 loader, the credential resolution, the tile matching and the report format are
 all tested against captured screen text and captured tile markup. See
 [docs/development.md](docs/development.md).

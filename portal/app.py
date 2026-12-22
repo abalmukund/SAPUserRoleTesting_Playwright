@@ -1,0 +1,196 @@
+"""The Flask application: upload, review the plan, start, watch, download."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import secrets
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from flask import (Flask, abort, g, redirect, render_template, request, send_file,
+                   session, url_for)
+
+from . import store as st
+from .worker import GUIDED, PROJECT_ROOT, Worker, subprocess_runner
+
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(GUIDED.parent))
+import guided_run  # noqa: E402
+from fiori import credentials as creds  # noqa: E402
+from fiori.cases import load_cases  # noqa: E402
+
+CENTRAL = (creds.TEST_PASSWORD_ENV, creds.SUPER_USER_ENV, creds.SUPER_PASSWORD_ENV)
+MAX_UPLOAD = 5 * 1024 * 1024
+
+
+def central_credentials_present() -> bool:
+    return all(os.environ.get(name) for name in CENTRAL)
+
+
+def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[str] | None = None,
+               secret: str | None = None, runner=None, max_queued: int = 3,
+               retention_days: int = 14, credentials_check=central_credentials_present,
+               start_worker: bool = True) -> Flask:
+    """auth: 'none' (loopback testing) or 'header:<Name>' (behind a trusted proxy)."""
+    data = Path(data_dir)
+    jobs_dir = data / "jobs"
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+
+    app = Flask(__name__)
+    app.config.update(SECRET_KEY=secret or secrets.token_hex(32), MAX_CONTENT_LENGTH=MAX_UPLOAD,
+                      SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+    store = st.Store(data / "portal.db")
+    store.fail_interrupted()
+    worker = Worker(store, jobs_dir, runner or subprocess_runner)
+    app.extensions["portal"] = {"store": store, "worker": worker, "jobs_dir": jobs_dir}
+
+    header = auth.split(":", 1)[1] if auth.startswith("header:") else None
+    if auth != "none" and not header:
+        raise ValueError("auth must be 'none' or 'header:<Header-Name>'")
+
+    def purge() -> int:
+        removed = 0
+        for job_id in store.expired(time.time() - retention_days * 86400):
+            shutil.rmtree(jobs_dir / job_id, ignore_errors=True)
+            store.delete(job_id)
+            removed += 1
+        return removed
+
+    app.extensions["portal"]["purge"] = purge
+    purge()
+
+    # ------------------------------------------------------------ identity / csrf
+    @app.before_request
+    def identify():
+        if request.endpoint in ("health", "static"):
+            return None
+        owner = (request.headers.get(header, "").strip() if header else "local")
+        if not owner or len(owner) > 200:
+            abort(401)
+        if allowed_users is not None and owner.lower() not in {u.lower() for u in allowed_users}:
+            abort(403)
+        g.owner = owner.lower()
+        if request.method == "POST":
+            sent = request.form.get("csrf", "")
+            if not sent or not hmac.compare_digest(sent, session.get("csrf", "")):
+                abort(400)
+
+    @app.template_filter("timestamp")
+    def timestamp(value):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(value))
+
+    @app.context_processor
+    def inject():
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_urlsafe(24)
+        return {"csrf": session["csrf"], "owner": getattr(g, "owner", "")}
+
+    @app.after_request
+    def headers(resp):
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def mine(job_id: str) -> dict:
+        job = store.get(job_id) if job_id.isalnum() else None
+        if job is None or job["owner"] != g.owner:
+            abort(404)  # not 403: do not reveal that someone else's job exists
+        return job
+
+    def ready_message() -> str | None:
+        if not credentials_check():
+            return ("The service has not been given its shared test and diagnostic "
+                    "accounts yet, so it cannot run anything. Please tell its owner.")
+        return None
+
+    # --------------------------------------------------------------------- routes
+    @app.get("/health")
+    def health():
+        return {"ok": True, "jobs": store.counts(), "credentials_configured": bool(credentials_check())}
+
+    @app.get("/")
+    def index():
+        jobs = store.for_owner(g.owner)
+        for j in jobs:
+            j["position"] = store.queue_position(j["id"])
+        return render_template("index.html", jobs=jobs, problem=ready_message())
+
+    @app.post("/analyse")
+    def analyse():
+        upload = request.files.get("sheet")
+        if upload is None or not upload.filename:
+            return render_template("index.html", jobs=store.for_owner(g.owner),
+                                   problem="Please choose your input sheet first."), 400
+        if not upload.filename.lower().endswith(".csv"):
+            return render_template("index.html", jobs=store.for_owner(g.owner),
+                                   problem="The input sheet must be a .csv file."), 400
+        scratch = jobs_dir / f"_new-{secrets.token_hex(8)}"
+        scratch.mkdir()
+        target = scratch / "input.csv"
+        upload.save(target)
+        analysis = guided_run.analyse_input(target)
+        problems: list[str] = []
+        if not analysis.get("ok"):
+            problems.append(str(analysis.get("error") or "The sheet could not be read."))
+        else:
+            carried = creds.sheet_sources(load_cases(target))
+            if carried:
+                problems.append("This sheet contains passwords or account IDs. Remove those columns "
+                                "(the service already holds the shared accounts) and upload it again.")
+            if analysis["plan"]["mode"] == "none":
+                problems.append("No row is selected. Set TestRun to Y on the rows you want to run.")
+        if problems:
+            shutil.rmtree(scratch, ignore_errors=True)
+            return render_template("index.html", jobs=store.for_owner(g.owner), problem=" ".join(problems)), 400
+        job_id = store.create(g.owner, analysis["plan"], analysis["rows_selected"])
+        scratch.rename(jobs_dir / job_id)
+        return render_template("plan.html", job_id=job_id, a=analysis, plan=analysis["plan"],
+                               problem=ready_message())
+
+    @app.post("/jobs/<job_id>/start")
+    def start(job_id):
+        job = mine(job_id)
+        message = ready_message()
+        if message:
+            return render_template("job.html", job=job, position=0, problem=message), 503
+        if store.count_active(g.owner) >= max_queued:
+            return render_template("job.html", job=job, position=0,
+                                   problem=f"You already have {max_queued} runs waiting or running. "
+                                           "Please wait for one to finish."), 429
+        if not store.transition(job_id, (st.DRAFT,), st.QUEUED):
+            return redirect(url_for("show", job_id=job_id))
+        worker.notify()
+        return redirect(url_for("show", job_id=job_id))
+
+    @app.get("/jobs/<job_id>")
+    def show(job_id):
+        job = mine(job_id)
+        return render_template("job.html", job=job, position=store.queue_position(job_id),
+                               busy=store.is_running(), problem=None)
+
+    @app.post("/jobs/<job_id>/cancel")
+    def cancel(job_id):
+        job = mine(job_id)
+        if job["status"] in (st.DRAFT, st.QUEUED):
+            store.transition(job_id, (st.DRAFT, st.QUEUED), st.CANCELLED, error="Cancelled by the user.")
+        elif job["status"] == st.RUNNING:
+            worker.cancel_running(job_id)
+        return redirect(url_for("show", job_id=job_id))
+
+    @app.get("/jobs/<job_id>/download")
+    def download(job_id):
+        job = mine(job_id)
+        path = jobs_dir / job["id"] / "result.csv"
+        if job["status"] != st.DONE or not path.is_file():
+            abort(404)
+        return send_file(path, as_attachment=True, download_name=f"UserRole_Result_{job['id']}.csv",
+                         mimetype="text/csv")
+
+    if start_worker:
+        worker.start()
+    return app

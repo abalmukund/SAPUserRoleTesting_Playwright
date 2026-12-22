@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block body %}
+{% if problem %}<div class="card problem" role="alert">{{ problem }}</div>{% endif %}
+<div class="card">
+  <h2>Start a new check</h2>
+  <p>Upload your input sheet (a .csv file). Do not put any passwords in it: the service
+  already holds the shared test and diagnostic accounts.</p>
+  <form method="post" action="{{ url_for('analyse') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="file" name="sheet" accept=".csv" required>
+    <button type="submit">Check my sheet</button>
+  </form>
+</div>
+<h2>Your earlier runs</h2>
+{% if jobs %}
+<table><tr><th>Started</th><th>Rows</th><th>Status</th><th></th></tr>
+{% for j in jobs %}<tr>
+  <td>{{ j.created | int | timestamp }}</td><td>{{ j.rows }}</td>
+  <td>{{ j.status }}{% if j.position %} (number {{ j.position }} in line){% endif %}</td>
+  <td><a href="{{ url_for('show', job_id=j.id) }}">Open</a></td></tr>{% endfor %}</table>
+{% else %}<p>Nothing yet.</p>{% endif %}
+{% endblock %}

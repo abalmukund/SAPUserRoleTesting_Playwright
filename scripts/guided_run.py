@@ -392,10 +392,15 @@ def run(args: argparse.Namespace) -> dict:
 
     # The input path and the prompt switch travel in the environment. No
     # credential is placed there: if the user has none stored, the suite asks.
-    env = {**os.environ, "FIORI_INPUT_FILE": str(Path(args.input).resolve()), "FIORI_PROMPT": "1"}
+    # --no-prompt (unattended service): never ask, and give the child no
+    # stdin, so a missing credential fails fast instead of hanging in getpass.
+    no_prompt = getattr(args, "no_prompt", False)
+    env = {**os.environ, "FIORI_INPUT_FILE": str(Path(args.input).resolve()),
+           "FIORI_PROMPT": "0" if no_prompt else "1"}
     flags = subprocess.CREATE_NEW_CONSOLE if (args.new_console and sys.platform == "win32") else 0
     started = time.time()
-    code = subprocess.call(command, cwd=PROJECT_ROOT, env=env, creationflags=flags)
+    code = subprocess.call(command, cwd=PROJECT_ROOT, env=env, creationflags=flags,
+                           stdin=subprocess.DEVNULL if no_prompt else None)
 
     selected = [c.test_id for c in load_cases(Path(args.input)) if c.should_run]
     collected = collect_reports(PROJECT_ROOT / "Output", started - 2, session, selected)
@@ -427,6 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--seconds-per-row", type=float, default=SECONDS_PER_ROW)
     r.add_argument("--new-console", action="store_true",
                    help="open a console window for the password prompt (Windows)")
+    r.add_argument("--no-prompt", action="store_true",
+                   help="unattended: never ask for a password (credentials must be in the environment)")
     r.add_argument("--dry-run", action="store_true", help="show the plan and the command; run nothing")
     r.add_argument("--result-json", default="", help="also write the JSON here")
 
