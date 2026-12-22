@@ -7,17 +7,16 @@ import pytest
 from fiori import cert_dialog as cd
 
 
-@pytest.mark.parametrize("title,cls,expected", [
-    ("Select a certificate", "Chrome_WidgetWin_1", True),
-    ("Select a Certificate - Google Chrome for Testing", "Chrome_WidgetWin_1", True),
-    ("Select a certificate", "#32770", True),
-    ("Untitled - Google Chrome for Testing", "Chrome_WidgetWin_1", False),
-    ("Select a certificate", "Notepad", False),   # same words, wrong kind of window
-    ("", "Chrome_WidgetWin_1", False),
-    ("Certificate Manager - Notes.docx", "OpusApp", False),
+@pytest.mark.parametrize("title,expected", [
+    ("about:blank - Google Chrome for Testing", True),
+    ("Search - Google Chrome for Testing", True),
+    ("Chromium", True),
+    ("Inbox - Google Chrome", False),            # a person's own browser is never inspected
+    ("Python installation - Visual Studio Code", False),
+    ("", False),
 ])
-def test_only_the_certificate_picker_matches(title, cls, expected):
-    assert cd.is_certificate_dialog(title, cls) is expected
+def test_only_the_automation_browser_is_inspected(title, expected):
+    assert cd.is_automation_browser(title) is expected
 
 
 @pytest.mark.parametrize("value,expected", [(None, "ok"), ("cancel", "cancel"), ("OFF", "off"), ("junk", "ok")])

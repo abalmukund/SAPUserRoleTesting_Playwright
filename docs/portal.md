@@ -102,13 +102,12 @@ On a small screen (narrower than about 1600 px) a maximised window can make
 Fiori collapse its tiles and search box, so use the background option for
 results you will rely on. **Certificate box.** In a visible window Chromium may show "Select a certificate"
 when the SAP server asks for a client certificate. On Windows the suite answers
-it for you with **OK** (`fiori/cert_dialog.py`), so the run does not stall. OK
+it for you with **OK** (`fiori/cert_dialog.py`, using Windows UI Automation via `pywinauto`, installed by `requirements.txt`), so the run does not stall. OK
 offers your own Windows certificate to the server; the suite still sends each
 test user's credentials, but if the server prefers the certificate you could be
 signed in as yourself, so check the user shown in a headed result. Set
 `FIORI_CERT_DIALOG=cancel` to answer Cancel instead, or `off` to answer it
-yourself. Headless runs never show the box. It only ever presses a key in a
-window titled "Select a certificate" that is in front. A window can only appear on
+yourself. Headless runs never show the box. It only looks inside Playwright's own browser windows, and it clicks the box's OK/Cancel button; it never types into any window. A window can only appear on
 the desktop of the account running the portal: use it when the portal runs on
 your own computer, not on a shared server or a service with no desktop.
 
