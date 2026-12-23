@@ -27,6 +27,8 @@ import os
 import sys
 import threading
 import time
+from datetime import datetime
+from pathlib import Path
 
 ENV = "FIORI_CERT_DIALOG"
 BUTTONS = {"ok": "OK", "cancel": "Cancel"}
@@ -47,11 +49,26 @@ def is_automation_browser(title: str) -> bool:
     return any(name in t for name in BROWSER_TITLES)
 
 
+LOG_PATH = Path(__file__).resolve().parent.parent / "Output" / "cert_dialog.log"
+
+
+def log(message: str) -> None:
+    """Append to Output/cert_dialog.log (unattended runs show no console)."""
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n")
+    except OSError:
+        pass
+    print(f"[cert] {message}", flush=True)
+
+
 def start(action: str | None = None, interval: float = 0.5) -> threading.Thread | None:
     """Begin watching in a daemon thread. Returns None if there is nothing to do."""
     action = action or mode()
     if sys.platform != "win32" or action == "off":
         return None
+    log(f"watcher started (mode={action}, python {sys.version.split()[0]})")
     thread = threading.Thread(target=_watch, args=(action, interval), name="cert-dialog", daemon=True)
     thread.start()
     return thread
@@ -61,11 +78,12 @@ def _watch(action: str, interval: float) -> None:  # pragma: no cover - needs a 
     try:
         from pywinauto import Desktop
     except ImportError:
-        print("\n[cert] pywinauto is not installed, so the certificate box will not be "
-              "answered automatically. Run: pip install pywinauto", flush=True)
+        log("pywinauto is NOT installed, so the certificate box will not be answered. "
+            "Run: pip install -r requirements.txt")
         return
 
     desktop = Desktop(backend="uia")
+    seen_errors: set[str] = set()
     button_name = BUTTONS[action]
     while True:
         time.sleep(interval)
@@ -78,9 +96,11 @@ def _watch(action: str, interval: float) -> None:  # pragma: no cover - needs a 
                 if not dialog.exists(timeout=0):
                     continue
                 dialog.child_window(title=button_name, control_type="Button").invoke()
-                print(f"\n[cert] answered the certificate box with {button_name.upper()}", flush=True)
+                log(f"answered the certificate box with {button_name.upper()}")
                 time.sleep(1.5)
         except Exception as exc:
-            if os.environ.get('FIORI_CERT_DEBUG'):
-                print('[cert] scan error:', type(exc).__name__, str(exc)[:120], flush=True)
+            message = f"scan error: {type(exc).__name__} {str(exc)[:120]}"
+            if message not in seen_errors:   # each distinct error once, not every half second
+                seen_errors.add(message)
+                log(message)
             continue  # a window closed mid-scan, or the tree was not ready: try again

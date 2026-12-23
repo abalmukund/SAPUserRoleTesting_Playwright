@@ -107,7 +107,7 @@ offers your own Windows certificate to the server; the suite still sends each
 test user's credentials, but if the server prefers the certificate you could be
 signed in as yourself, so check the user shown in a headed result. Set
 `FIORI_CERT_DIALOG=cancel` to answer Cancel instead, or `off` to answer it
-yourself. Headless runs never show the box. It only looks inside Playwright's own browser windows, and it clicks the box's OK/Cancel button; it never types into any window. A window can only appear on
+yourself. Headless runs never show the box. If the box is not being answered, read `Output/cert_dialog.log`: it says whether the watcher started, whether `pywinauto` is installed, and every time it clicked (`python run.py check` also reports a missing `pywinauto`). It only looks inside Playwright's own browser windows, and it clicks the box's OK/Cancel button; it never types into any window. A window can only appear on
 the desktop of the account running the portal: use it when the portal runs on
 your own computer, not on a shared server or a service with no desktop.
 

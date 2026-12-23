@@ -30,3 +30,10 @@ def test_mode(monkeypatch, value, expected):
 
 def test_off_starts_nothing(monkeypatch):
     assert cd.start("off") is None
+
+
+def test_the_watcher_leaves_a_log_line_so_an_unattended_run_can_be_diagnosed(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, "LOG_PATH", tmp_path / "Output" / "cert_dialog.log")
+    cd.log("answered the certificate box with OK")
+    text = (tmp_path / "Output" / "cert_dialog.log").read_text(encoding="utf-8")
+    assert "answered the certificate box with OK" in text
