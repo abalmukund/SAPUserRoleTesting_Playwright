@@ -475,8 +475,15 @@ class TestFailureReason:
         f = tmp_path / "run.log"
         f.write_text("\n".join(f"line {i} " + "x" * 1000 for i in range(100)), encoding="utf-8")
         out = log_tail(f).splitlines()
-        assert len(out) == 15 and all(len(line) <= 300 for line in out) and out[-1].startswith("line 99")
+        assert len(out) == 25 and all(len(line) <= 300 for line in out) and out[-1].startswith("line 99")
         assert log_tail(tmp_path / "missing.log") == ""
+
+    def test_the_trailing_json_summary_is_cut_so_the_real_output_shows(self, tmp_path):
+        from portal.worker import log_tail
+        f = tmp_path / "run.log"
+        f.write_text("pytest said this\nERROR the real reason\n{\n  \"ok\": false,\n  \"rows\": 0\n}\n", encoding="utf-8")
+        out = log_tail(f)
+        assert "the real reason" in out and '"rows"' not in out
 
 
 class TestNavigation:

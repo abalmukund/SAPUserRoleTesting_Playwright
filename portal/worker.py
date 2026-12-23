@@ -50,13 +50,23 @@ def subprocess_runner(input_csv: Path, result_json: Path, register, env=None, he
         return {"ok": False, "error": "The run ended without producing a result."}
 
 
-def log_tail(path: Path, lines: int = 15, width: int = 300) -> str:
-    """The last few lines of a run's output, for the failure message."""
+def log_tail(path: Path, lines: int = 25, width: int = 300) -> str:
+    """The last lines of a run's own output, for the failure message.
+
+    The file ends with guided_run's JSON summary, which only repeats the failure
+    in a form nobody can read; it is cut off so the lines before it (the test
+    run's actual output) are the ones shown.
+    """
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    kept = [line.rstrip()[:width] for line in text.splitlines() if line.strip()]
+    raw = text.splitlines()
+    for index in range(len(raw) - 1, -1, -1):
+        if raw[index].rstrip() == "{":      # start of the trailing JSON document
+            raw = raw[:index]
+            break
+    kept = [line.rstrip()[:width] for line in raw if line.strip()]
     return "\n".join(kept[-lines:])
 
 
