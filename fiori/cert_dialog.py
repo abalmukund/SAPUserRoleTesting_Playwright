@@ -123,12 +123,14 @@ def _watch(action: str, interval: float) -> None:  # pragma: no cover - needs a 
                     continue
                 found.append(title)
                 spec = desktop.window(handle=window.handle)
-                dialog = spec.child_window(title=DIALOG_TITLE)   # any control type
+                # "Select a certificate" names both the box and its heading, so more than
+                # one element matches: take the first rather than demanding exactly one.
+                dialog = spec.child_window(title=DIALOG_TITLE, found_index=0)
                 if not dialog.exists(timeout=0):
                     continue
-                button = dialog.child_window(title=button_name, control_type="Button")
+                button = dialog.child_window(title=button_name, control_type="Button", found_index=0)
                 if not button.exists(timeout=0):
-                    button = spec.child_window(title=button_name, control_type="Button")
+                    button = spec.child_window(title=button_name, control_type="Button", found_index=0)
                 button.invoke()
                 log(f"answered the certificate box with {button_name.upper()}")
                 time.sleep(1.5)
