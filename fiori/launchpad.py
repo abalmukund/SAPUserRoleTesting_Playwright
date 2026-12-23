@@ -690,10 +690,18 @@ class Launchpad:
         # best match first, skipping every tile already opened. Only rendered text
         # is used, because it is the one thing that tells the tiles apart.
         if exclude:
+            # Only the most specific name that matches anything is used. Falling on
+            # to the later, looser candidates -- for "Stock - Single Material" the
+            # bare "Stock" -- would open siblings the row never named, and the " - "
+            # rule (title plus subtitle, the bare title only as a last resort) must
+            # keep deciding what counts as the row's tile.
             for name in wanted:
-                for _, text, item in self._ranked_results(name):
-                    if text not in exclude:
-                        return item
+                ranked = self._ranked_results(name)
+                if ranked:
+                    for _, text, item in ranked:
+                        if text not in exclude:
+                            return item
+                    return None
             return None
 
         # App Finder results are not links or buttons -- they are AppBox

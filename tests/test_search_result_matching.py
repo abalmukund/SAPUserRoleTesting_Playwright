@@ -548,3 +548,30 @@ class TestPlainTitleBesidesAnExtendedSibling:
             "my situations other",
             "my situations - extended",
         ], "best match first, each tile once, then nothing left"
+
+
+class TestTheSubtitleRuleSurvivesTheRetry:
+    """The " - " rule decides what is the row's tile; the retry must not widen it."""
+
+    @staticmethod
+    def text(hit):
+        return " ".join(hit.inner_text().split())
+
+    def test_a_retry_never_falls_back_to_the_bare_title_siblings(self, page, launchpad):
+        page.set_content(SIBLINGS)
+        candidates = search_candidates("Stock - Single Material")
+        first = launchpad._search_hit(*candidates)
+        assert self.text(first) == "Stock Single Material"
+
+        again = launchpad._search_hit(*candidates, exclude=frozenset({"stock single material"}))
+
+        assert again is None, "the retry opened the 'Stock Overview' sibling the row never named"
+
+    def test_identical_twins_of_the_named_tile_are_still_retried(self, page, launchpad):
+        page.set_content(results_page(
+            app_box("Stock", "Single Material"),
+            app_box("Stock", "Single Material"),
+            app_box("Stock", "Overview"),
+        ))
+        candidates = search_candidates("Stock - Single Material")
+        assert launchpad._search_hit(*candidates, exclude=frozenset()) is not None
