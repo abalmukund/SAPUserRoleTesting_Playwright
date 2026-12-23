@@ -9,7 +9,7 @@ that shows you what is actually on screen, which beats guessing at selectors.
 | An app is reported missing that you can see | the launchpad reaches apps differently on your system. Run `python scripts/probe_launchpad.py` |
 | `Authorisation check` is `Not Executed` | SU53 could not be scoped to the test user, after `FIORI_SU53_FILTER_ATTEMPTS` tries (default 3). Run `python scripts/probe_su53.py`. **SU53's data ages out within hours**, so re-run the row soon or the evidence is gone |
 | A diagnostic transaction "did not open" | your diagnostic user may not be authorized for it |
-| SU53 timestamps fall outside the window | clock offset between SAP and this machine. Set `FIORI_SYSTEM_TZ_OFFSET_MINUTES` |
+| SU53 timestamps fall outside the window | clock offset between SAP and this machine. It is detected automatically; if the run printed a `[clock]` note, set `FIORI_SYSTEM_TZ_OFFSET_MINUTES` by hand |
 | `declares Fiori App ID ... but the app that opened identifies itself differently` | the row's `SearchAppName` and its `Fiori App ID` name different apps. Fix whichever is wrong; `python scripts/probe_about.py --test-id <row>` shows what the app says about itself |
 | A run stops before opening a browser, naming users | no password resolved for those users. See the `.env` section of the [README](../README.md) |
 | Screenshots land locally when a share was configured | the share was unreachable when the run started. The run says so and keeps going, citing the local path so the report never names a file that does not exist |

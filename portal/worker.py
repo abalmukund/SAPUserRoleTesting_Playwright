@@ -148,6 +148,8 @@ class Worker:
             self.store.transition(job_id, (st.RUNNING,), st.DONE,
                                   summary={**(outcome.get("summary") or {}),
                                            "rows_collected": (outcome.get("collected") or {}).get("rows"),
+                                           "rows_asked": (outcome.get("analysis") or {}).get("rows_selected"),
+                                           "problems": (outcome.get("collected") or {}).get("problems", []),
                                            "missing": (outcome.get("collected") or {}).get("missing_count", 0)})
         else:
             self.store.transition(job_id, (st.RUNNING,), st.FAILED,

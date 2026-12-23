@@ -270,8 +270,16 @@ class FioriConfig:
     # NOT the timezone of the machine running the tests. Set this to
     # (system clock - local clock) in minutes. scripts/probe_webgui.py prints
     # the system time so you can read the offset straight off it.
+    # "auto" (or unset): read the system's time zone from SAP itself -- see
+    # fiori/system_clock.py. A number overrides that.
     system_tz_offset_minutes: int = field(
-        default_factory=lambda: _env_int("FIORI_SYSTEM_TZ_OFFSET_MINUTES", 0)
+        default_factory=lambda: 0
+        if os.getenv("FIORI_SYSTEM_TZ_OFFSET_MINUTES", "auto").strip().lower() in ("", "auto")
+        else _env_int("FIORI_SYSTEM_TZ_OFFSET_MINUTES", 0)
+    )
+    system_tz_auto: bool = field(
+        default_factory=lambda: os.getenv("FIORI_SYSTEM_TZ_OFFSET_MINUTES", "auto").strip().lower()
+        in ("", "auto")
     )
     # Slack on either end of the measured window, to absorb clock skew.
     su53_tolerance_minutes: int = field(

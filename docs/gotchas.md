@@ -18,8 +18,13 @@ Not this machine's clock. If they differ and you do not say so, every `denied`
 case fails with "no failed check inside the window" while the screenshots
 plainly show the failure.
 
-Set `FIORI_SYSTEM_TZ_OFFSET_MINUTES` to (system time − local time) in minutes.
-To find it on the first run:
+By default the offset is detected for you (`FIORI_SYSTEM_TZ_OFFSET_MINUTES=auto`):
+the suite reads the system's time zone from `/sap/public/info` and compares it
+with this machine, including daylight saving. It cannot see a server whose clock
+simply runs fast or slow; the window padding (`FIORI_SU53_TOLERANCE_MINUTES`)
+covers that. If that service is switched off on your system, the run says so and
+assumes no difference: then set `FIORI_SYSTEM_TZ_OFFSET_MINUTES` to
+(system time − local time) in minutes by hand. To find it on the first run:
 
 ```bash
 # record the timestamps without failing on them

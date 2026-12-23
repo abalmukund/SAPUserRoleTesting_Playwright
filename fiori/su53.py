@@ -32,6 +32,7 @@ from datetime import datetime
 from typing import Any
 
 from .config import FioriConfig
+from . import system_clock
 from .evidence import EvidenceBundle, TimeWindow
 from .sap_parse import (
     classify_lines,
@@ -309,7 +310,7 @@ def capture(
 
     window_start, window_end = window.padded(
         minutes=config.su53_tolerance_minutes,
-        offset_minutes=config.system_tz_offset_minutes,
+        offset_minutes=system_clock.effective_offset(config, webgui.page.url),
     )
     result.window_checked = (
         window_start.isoformat(timespec="seconds"),
