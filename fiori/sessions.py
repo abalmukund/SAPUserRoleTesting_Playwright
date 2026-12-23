@@ -18,7 +18,12 @@ context is belt-and-braces on top of it.
 
 from __future__ import annotations
 
+import glob
 import os
+import shutil
+import tempfile
+import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Iterator
@@ -172,7 +177,73 @@ def _new_context(
         if origin:
             credentials["origin"] = origin
         kwargs["http_credentials"] = credentials
+    if maximized():
+        return _visible_incognito_context(browser, kwargs)
     return browser.new_context(**kwargs)
+
+
+PROFILE_PREFIX = "fiori-incognito-"
+
+
+def _remove_profile_soon(profile: str, attempts: int = 10, wait: float = 0.5) -> None:
+    """Delete a throwaway profile once Chromium has let go of its files.
+
+    The close event fires while the browser process is still shutting down, so the
+    first attempt usually leaves files behind; retry in the background.
+    """
+    def remove() -> None:
+        for _ in range(attempts):
+            shutil.rmtree(profile, ignore_errors=True)
+            if not os.path.exists(profile):
+                return
+            time.sleep(wait)
+
+    threading.Thread(target=remove, name="profile-cleanup", daemon=True).start()
+
+
+def _sweep_old_profiles(max_age_seconds: float = 3600) -> None:
+    """Remove profiles a crashed run left behind."""
+    cutoff = time.time() - max_age_seconds
+    for path in glob.glob(os.path.join(tempfile.gettempdir(), PROFILE_PREFIX + "*")):
+        try:
+            if os.path.getmtime(path) < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def _visible_incognito_context(browser: Browser, kwargs: dict) -> BrowserContext:
+    """A real, visibly Incognito, maximised window for a watched (headed) run.
+
+    `browser.new_context()` is private in the sense that nothing is shared, but
+    Chromium draws it as an ordinary window: no Incognito badge, and the
+    `--incognito` launch flag only affects the browser's own first window. A
+    persistent context started with `--incognito` is drawn as the real thing --
+    measured through UI Automation: only that one carries the "Incognito"
+    indicator. It gets a throwaway profile folder that is deleted on close.
+    """
+    _sweep_old_profiles()
+    profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX)
+    options = {k: v for k, v in kwargs.items() if k != "viewport"}
+    context = browser.browser_type.launch_persistent_context(
+        profile, headless=False, args=launch_args(), **options
+    )
+    context.on("close", lambda *_: _remove_profile_soon(profile))
+
+    # The persistent context opens with a blank tab already. Hand it out as the
+    # first page so callers' `context.new_page()` does not leave a stray second tab.
+    first = context.pages[0] if context.pages else None
+    original = context.new_page
+
+    def new_page():
+        nonlocal first
+        if first is not None:
+            page, first = first, None
+            return page
+        return original()
+
+    context.new_page = new_page
+    return context
 
 
 @contextmanager

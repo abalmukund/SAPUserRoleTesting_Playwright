@@ -105,8 +105,8 @@ files that do not exist.
 The plan page lets each person choose **run in the background** (default,
 headless, can run in parallel) or **show the browser window** (headed, slowed a
 little so it can be followed). Watching forces one row at a time, because
-several windows fight over focus, so it is slower. The window opens **maximised** in an incognito browser (a fresh, empty profile
-each run). Incognito alone does not stop Windows single sign-on from offering
+several windows fight over focus, so it is slower. The window opens **maximised** in a real Incognito window (a fresh, empty,
+throwaway profile for each logon, deleted when it closes). Incognito alone does not stop Windows single sign-on from offering
 your own account; the suite pins each session to the intended SAP user by
 sending that user's credentials itself, so the correct user is used either way.
 On a small screen (narrower than about 1600 px) a maximised window can make
