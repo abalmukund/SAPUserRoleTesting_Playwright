@@ -234,6 +234,17 @@ def result_writer(fiori_config, run_id):
     print(f"[result] screenshots written to {writer.screenshot_dir}")
 
 
+def pytest_configure(config):
+    """Remember that the run is visible, so every context opens maximised."""
+    import os
+
+    if config.getoption("headed", default=False):
+        os.environ["FIORI_MAXIMIZED"] = "1"
+        from fiori import cert_dialog
+
+        cert_dialog.start()
+
+
 @pytest.fixture(scope="session")
 def browser_type_launch_args(browser_type_launch_args):
     """Launch Chromium in incognito mode.
@@ -242,11 +253,11 @@ def browser_type_launch_args(browser_type_launch_args):
     not achieve -- in short, it does not replace the Basic-auth priming that
     pins each session to the intended SAP user.
     """
-    from fiori.sessions import INCOGNITO_LAUNCH_ARGS
+    from fiori.sessions import launch_args
 
     return {
         **browser_type_launch_args,
-        "args": [*browser_type_launch_args.get("args", []), *INCOGNITO_LAUNCH_ARGS],
+        "args": [*browser_type_launch_args.get("args", []), *launch_args()],
     }
 
 
@@ -258,13 +269,15 @@ def browser_context_args(browser_context_args, fiori_config):
     fixture. The role tests build their own contexts in fiori/sessions.py and
     deliberately do not load `storage_state` -- see the note in that module.
     """
+    from fiori.sessions import viewport_options
+
     args = {
-        **browser_context_args,
+        **{k: v for k, v in browser_context_args.items() if k not in ("viewport", "no_viewport")},
         # Corporate SAP systems commonly use an internal CA.
         "ignore_https_errors": fiori_config.ignore_https_errors,
         # Fiori's responsive layout collapses tiles and hides the shell search
         # on narrow viewports, which changes the DOM the tests assert on.
-        "viewport": {"width": 1680, "height": 1050},
+        **viewport_options(),
         "locale": "en-US",
     }
     if fiori_config.has_storage_state:

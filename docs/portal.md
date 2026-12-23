@@ -75,6 +75,7 @@ The header is trusted completely, so **the proxy must be the only way in**
 | `FIORI_WEB_USERS` | Comma-separated allow-list of user names; empty means anyone the proxy lets through |
 | `FIORI_WEB_SECRET` | Fixed key for browser sessions; random per start if unset |
 | `FIORI_WEB_DATA` | Where jobs are stored (default `portal_data/`, git-ignored) |
+| `FIORI_WEB_SHARED_ROOTS` | Optional comma-separated prefixes (e.g. `\\\\fileserver\\team`) that a shared screenshot folder must start with. Set it on a shared machine so people cannot point the service at arbitrary locations |
 | `FIORI_WEB_RETENTION_DAYS` | Days to keep jobs (default 14) |
 
 ## Running it as a service
@@ -89,12 +90,35 @@ run is marked **did not complete** and must be submitted again.
 `GET /health` (no sign-in) reports job counts and whether the shared accounts
 are configured, for monitoring. It never returns a value.
 
+## Where screenshots go
+
+The plan page asks: **Local** (the Output folder on the computer running the
+service) or **Shared folder**. For Shared, type a full path
+(`\\\\server\\share\\folder`). You must have access to it: the run saves with
+your Windows account, and the service checks it can write there before the run
+starts. The result sheet then cites that path. If the folder becomes unreachable
+mid-run, the suite falls back to the local folder and says so, rather than citing
+files that do not exist.
+
 ## Headless or watching the browser
 
 The plan page lets each person choose **run in the background** (default,
 headless, can run in parallel) or **show the browser window** (headed, slowed a
 little so it can be followed). Watching forces one row at a time, because
-several windows fight over focus, so it is slower. A window can only appear on
+several windows fight over focus, so it is slower. The window opens **maximised** in a real Incognito window (a fresh, empty,
+throwaway profile for each logon, deleted when it closes). Incognito alone does not stop Windows single sign-on from offering
+your own account; the suite pins each session to the intended SAP user by
+sending that user's credentials itself, so the correct user is used either way.
+On a small screen (narrower than about 1600 px) a maximised window can make
+Fiori collapse its tiles and search box, so use the background option for
+results you will rely on. **Certificate box.** In a visible window Chromium may show "Select a certificate"
+when the SAP server asks for a client certificate. On Windows the suite answers
+it for you with **OK** (`fiori/cert_dialog.py`, using Windows UI Automation via `pywinauto`, installed by `requirements.txt`), so the run does not stall. OK
+offers your own Windows certificate to the server; the suite still sends each
+test user's credentials, but if the server prefers the certificate you could be
+signed in as yourself, so check the user shown in a headed result. Set
+`FIORI_CERT_DIALOG=cancel` to answer Cancel instead, or `off` to answer it
+yourself. Headless runs never show the box. If the box is not being answered, read `Output/cert_dialog.log`: it says whether the watcher started, whether `pywinauto` is installed, and every time it clicked (`python run.py check` also reports a missing `pywinauto`). It only looks inside Playwright's own browser windows, and it clicks the box's OK/Cancel button; it never types into any window. A window can only appear on
 the desktop of the account running the portal: use it when the portal runs on
 your own computer, not on a shared server or a service with no desktop.
 

@@ -28,6 +28,54 @@ CENTRAL = (creds.SUPER_USER_ENV, creds.SUPER_PASSWORD_ENV)
 MAX_UPLOAD = 5 * 1024 * 1024
 
 
+def shared_folder_problem(raw: str, allowed_roots: tuple[str, ...] = (), timeout: float = 10.0) -> str:
+    """Why `raw` cannot be used as the screenshot folder, or '' if it can.
+
+    It must be an absolute Windows path (a share like \\\\server\\share\\folder, or a
+    drive path) and this service must be able to write to it right now: the run
+    writes with the account the service runs as, so "you have access" is checked
+    here rather than discovered after hours of running.
+    """
+    import re
+    import threading
+
+    path = raw.strip().strip('"')
+    if not path:
+        return "Enter the shared folder path, or choose Local."
+    if len(path) > 240 or re.search(r"[\x00-\x1f<>|*?\"]", path):
+        return "That path has characters that cannot be used in a folder name."
+    if not (re.match(r"^\\\\[^\\/]+[\\/][^\\/]+", path) or re.match(r"^[A-Za-z]:[\\/]", path)):
+        return ("Use a full path, such as \\\\server\\share\\folder or D:\\folder. "
+                "A relative path is not accepted.")
+    if ".." in re.split(r"[\\/]", path):
+        return "The path may not contain '..'."
+    if allowed_roots and not any(path.lower().startswith(root.lower()) for root in allowed_roots):
+        return "That location is not one this service is allowed to write to."
+
+    outcome: list[str] = []
+
+    def probe() -> None:
+        try:
+            target = Path(path)
+            target.mkdir(parents=True, exist_ok=True)
+            marker = target / f".write-probe-{secrets.token_hex(4)}.tmp"
+            marker.write_bytes(b"ok")
+            marker.unlink()
+            outcome.append("")
+        except OSError as exc:
+            outcome.append(f"{type(exc).__name__}")
+
+    worker_thread = threading.Thread(target=probe, daemon=True)
+    worker_thread.start()
+    worker_thread.join(timeout)
+    if not outcome:
+        return "The folder did not answer in time. Check the network location and your access."
+    if outcome[0]:
+        return (f"The service could not write to that folder ({outcome[0]}). Check the path and "
+                "that you have access to it: the run uses your Windows account.")
+    return ""
+
+
 def central_credentials_present() -> bool:
     return all(os.environ.get(name) for name in CENTRAL)
 
@@ -35,7 +83,8 @@ def central_credentials_present() -> bool:
 def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[str] | None = None,
                secret: str | None = None, runner=None, max_queued: int = 3,
                retention_days: int = 14, credentials_check=central_credentials_present,
-               start_worker: bool = True, require_https_for_passwords: bool = True) -> Flask:
+               start_worker: bool = True, require_https_for_passwords: bool = True,
+               shared_roots: tuple[str, ...] = (), folder_check=None) -> Flask:
     """auth: 'none' (loopback testing) or 'header:<Name>' (behind a trusted proxy)."""
     data = Path(data_dir)
     jobs_dir = data / "jobs"
@@ -210,8 +259,15 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
             return render_template("job.html", job=job, position=0,
                                    problem=f"You already have {max_queued} runs waiting or running. "
                                            "Please wait for one to finish."), 429
+        shots = ""
+        if request.form.get("screenshots") == "shared":
+            shots = request.form.get("shared_path", "").strip().strip('"')
+            why = (folder_check or shared_folder_problem)(shots, shared_roots)
+            if why:
+                return render_plan(job, why, 400)
         if request.form.get("browser") == "show":
             store.transition(job_id, (st.DRAFT,), st.DRAFT, headed=1)
+        store.transition(job_id, (st.DRAFT,), st.DRAFT, screenshot_dir=shots)
         if typed:
             worker.hold_credentials(job_id, user, password)
         if not store.transition(job_id, (st.DRAFT,), st.QUEUED):

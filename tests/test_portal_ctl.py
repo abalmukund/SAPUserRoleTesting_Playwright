@@ -41,8 +41,11 @@ def test_start_detaches_from_the_console_and_records_the_pid(monkeypatch):
     assert "serve_portal.py" in seen["cmd"][1] and seen["cmd"][-2:] == ["--port", "8099"]
     assert seen["stdin"] == ctl.subprocess.DEVNULL
     if sys.platform == "win32":
-        assert seen["creationflags"] & ctl.subprocess.DETACHED_PROCESS
         assert seen["creationflags"] & ctl.subprocess.CREATE_NO_WINDOW
+        # DETACHED_PROCESS gave the server no console, and runs started from it then
+        # produced nothing; pythonw.exe did the same.
+        assert not seen["creationflags"] & ctl.subprocess.DETACHED_PROCESS
+        assert not seen["cmd"][0].lower().endswith("pythonw.exe")
     assert ctl.PID_FILE.read_text() == "4242"
 
 
