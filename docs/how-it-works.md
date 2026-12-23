@@ -276,3 +276,20 @@ between a view rendering and its model firing the next request.
 ---
 
 [← back to the README](../README.md)
+
+
+## When several tiles answer to one name
+
+A name such as "My Situations" can match more than one tile ("My Situations" and
+"My Situations - Extended"). The launchpad cannot say which one is the row's
+`Fiori App ID`; the About dialog can, once an app is open. So:
+
+1. Candidates are ranked: a tile whose whole text is the name, then one whose title
+   is the name with a subtitle after it, then longer or looser matches.
+2. If About then names a *different* app than the row's, the suite goes back, skips
+   the tile it already opened, and tries the next best, up to four tiles in all
+   (`fiori/reopen.py`). The diagnostic window is re-measured around the tile that
+   is finally reported, so SU53 reads that app and not the wrong one.
+3. Only a positive mismatch triggers this. An unreadable About, or an app that did
+   not open at all, is never "fixed" by trying another tile. If no tile matches,
+   `Fiori_App_ID_executed` is `Failed` and the evidence lists every tile tried.

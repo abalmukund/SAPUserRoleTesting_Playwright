@@ -36,6 +36,7 @@ from typing import Any
 import pytest
 
 from fiori import gateway_log, su53
+from fiori.reopen import reopen_until_identity_matches
 from fiori.about_dialog import (
     CONFIRMED,
     MISMATCH,
@@ -382,7 +383,7 @@ def test_user_role_authorization(
 # --------------------------------------------------------------------- phases
 
 
-def _open_app(launchpad, case, evidence):
+def _open_app(launchpad, case, evidence, exclude=frozenset()):
     """Open the case's app by whichever route this launchpad supports.
 
     Order matters. An explicit intent hash or tile title in the input wins,
@@ -397,7 +398,7 @@ def _open_app(launchpad, case, evidence):
         return launchpad.attempt_open(tile=case.tile)
 
     attempt = launchpad.attempt_open_via_app_finder(
-        case.search_term, *case.match_names
+        case.search_term, *case.match_names, exclude=exclude
     )
     if attempt.outcome == NAV_FAILED:
         # The App Finder itself was unavailable, which says nothing about the
@@ -407,11 +408,43 @@ def _open_app(launchpad, case, evidence):
             detail=attempt.detail[:200],
         )
         fallback = launchpad.attempt_open_by_search(
-            case.search_term, *case.match_names
+            case.search_term, *case.match_names, exclude=exclude
         )
         if fallback.outcome != NAV_FAILED:
             return fallback
     return attempt
+
+
+def _retry_other_tiles(session, case, config, evidence, phase, case_started_at) -> None:
+    """If About names a different app, open the next matching tile and look again.
+
+    Several tiles can answer to one name; only the app's own ID says which is the
+    row's. See fiori/reopen.py. The diagnostic window is re-measured around the
+    tile that is finally reported, so SU53 looks at that app and not the wrong one.
+    """
+    def mismatched(about) -> bool:
+        return identity_failed(declared=case.app_id, about=about, reached_app=True)
+
+    def open_again(exclude):
+        phase.window = TimeWindow(started_at=datetime.now().astimezone(), not_before=case_started_at)
+        session.recorder.reset()
+        again = _open_app(session.launchpad, case, evidence, exclude)
+        phase.window.close()
+        evidence.record("app_open_attempt", again)
+        phase.app_screenshot = evidence.screenshot(session.page, APP_SHOT + "-retry")
+        return again
+
+    outcome = reopen_until_identity_matches(
+        phase.attempt, phase.about, phase.about_screenshot,
+        mismatched=mismatched,
+        open_again=open_again,
+        verify=lambda: _verify_app_identity(session.page, case, config, evidence),
+        go_home=session.launchpad.go_home,
+        note=lambda message, **fields: evidence.step(message, **fields),
+    )
+    phase.attempt, phase.about, phase.about_screenshot = outcome.attempt, outcome.about, outcome.shot
+    if len(outcome.tried) > 1:
+        evidence.step("tiles tried for this row", tiles=outcome.tried, matched=outcome.matched)
 
 
 def _app_identity_failed(case, phase, config) -> bool:
@@ -557,6 +590,8 @@ def _run_as_test_user(
             phase.about, phase.about_screenshot = _verify_app_identity(
                 session.page, case, config, evidence
             )
+            if config.assert_app_id and case.app_id and not case.app_hash and not case.tile:
+                _retry_other_tiles(session, case, config, evidence, phase, case_started_at)
         else:
             # Nothing opened, so About would describe the launchpad rather than
             # the app. Reading it would cost a dialog and record a value that
