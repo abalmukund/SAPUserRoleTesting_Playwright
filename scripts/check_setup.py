@@ -69,6 +69,13 @@ def check_dependencies() -> None:
             report(OK, package)
         except ImportError:
             report(FAIL, f"{package} is not installed", "Run: pip install -r requirements.txt")
+    if sys.platform == "win32":
+        try:
+            __import__("pywinauto")
+            report(OK, "pywinauto (answers the certificate box in headed runs)")
+        except ImportError:
+            report(WARN, "pywinauto is not installed",
+                   "Headed runs will stop at the certificate box. Run: pip install -r requirements.txt")
 
 
 def check_browser() -> None:

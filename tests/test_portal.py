@@ -380,7 +380,8 @@ class TestTypedDiagnosticAccount:
         j = job_id_from(upload(c, sheet_bytes(tmp_path)))
         assert self.start_with(c, j, super_user="DIAG1", super_password="s3cret-pw").status_code == 302
         app.extensions["portal"]["worker"].run_pending()
-        assert seen["env"] == {"FIORI_SUPER_USER": "DIAG1", "FIORI_SUPER_PASSWORD": "s3cret-pw"}
+        assert seen["env"] == {"FIORI_SUPER_USER": "DIAG1", "FIORI_SUPER_PASSWORD": "s3cret-pw",
+                               "FIORI_SCREENSHOT_DIR": ""}
         assert app.extensions["portal"]["worker"]._secrets == {}
         data = app.extensions["portal"]["jobs_dir"].parent
         for f in data.rglob("*"):
@@ -409,7 +410,7 @@ class TestTypedDiagnosticAccount:
         j = job_id_from(upload(c, sheet_bytes(tmp_path)))
         self.start_with(c, j)
         app.extensions["portal"]["worker"].run_pending()
-        assert seen["env"] is None
+        assert seen["env"] == {"FIORI_SCREENSHOT_DIR": ""}   # nothing secret: the shared account is the server's
 
     def test_a_typed_password_is_refused_over_plain_http(self, make, tmp_path):
         app = make(auth="header:X-User")
@@ -474,6 +475,97 @@ class TestResultReconciliation:
         app.extensions["portal"]["worker"].run_pending()
         page = c.get(f"/jobs/{j}").get_data(as_text=True)
         assert "3 of 4 rows have a result" in page and "were left out" in page
+
+
+class TestFailureReason:
+    def test_a_failed_run_shows_the_last_lines_of_its_output(self, make, tmp_path):
+        def runner(i, r, reg, env=None, headed=False):
+            (i.parent / "run.log").write_text("collecting\nERROR something went wrong\n", encoding="utf-8")
+            return {"ok": False, "error": "The run produced no report rows."}
+
+        app = make(runner=runner)
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        start(c, j)
+        app.extensions["portal"]["worker"].run_pending()
+        page = c.get(f"/jobs/{j}").get_data(as_text=True)
+        assert "ERROR something went wrong" in page and "Check the console" not in page
+
+    def test_the_tail_is_short_and_bounded(self, tmp_path):
+        from portal.worker import log_tail
+        f = tmp_path / "run.log"
+        f.write_text("\n".join(f"line {i} " + "x" * 1000 for i in range(100)), encoding="utf-8")
+        out = log_tail(f).splitlines()
+        assert len(out) == 25 and all(len(line) <= 300 for line in out) and out[-1].startswith("line 99")
+        assert log_tail(tmp_path / "missing.log") == ""
+
+    def test_the_trailing_json_summary_is_cut_so_the_real_output_shows(self, tmp_path):
+        from portal.worker import log_tail
+        f = tmp_path / "run.log"
+        f.write_text("pytest said this\nERROR the real reason\n{\n  \"ok\": false,\n  \"rows\": 0\n}\n", encoding="utf-8")
+        out = log_tail(f)
+        assert "the real reason" in out and '"rows"' not in out
+
+
+class TestScreenshotLocation:
+    def run_with(self, make, tmp_path, **fields):
+        seen = {}
+        base = fake_runner_factory()
+        app = make(runner=lambda i, r, reg, env=None, headed=False: (seen.update(env=env), base(i, r, reg))[1],
+                   folder_check=fields.pop("checker", None))
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        r = c.post(f"/jobs/{j}/start", data={"csrf": csrf_of(c), **fields})
+        app.extensions["portal"]["worker"].run_pending()
+        return r, seen, app
+
+    def test_the_page_asks_local_or_shared_and_says_access_is_needed(self, make, tmp_path):
+        c = make().test_client()
+        page = upload(c, sheet_bytes(tmp_path)).get_data(as_text=True)
+        assert 'value="local"' in page and 'value="shared"' in page
+        assert "You must have access" in page
+
+    def test_local_clears_any_shared_folder_from_the_environment(self, make, tmp_path):
+        _, seen, _ = self.run_with(make, tmp_path, screenshots="local")
+        assert seen["env"]["FIORI_SCREENSHOT_DIR"] == ""
+
+    def test_shared_passes_the_path_to_the_run(self, make, tmp_path):
+        r, seen, _ = self.run_with(make, tmp_path, screenshots="shared", shared_path=r"\\fs.example.net\team\shots",
+                                   checker=lambda p, roots: "")
+        assert r.status_code == 302
+        assert seen["env"]["FIORI_SCREENSHOT_DIR"] == r"\\fs.example.net\team\shots"
+
+    def test_a_folder_the_service_cannot_write_is_refused_before_the_run(self, make, tmp_path):
+        r, seen, app = self.run_with(make, tmp_path, screenshots="shared", shared_path=r"\\fs.example.net\team",
+                                     checker=lambda p, roots: "The service could not write to that folder.")
+        assert r.status_code == 400 and "could not write" in r.get_data(as_text=True)
+        assert seen == {} and app.extensions["portal"]["store"].counts() == {"draft": 1}
+
+    def test_shared_with_no_path_is_refused(self, make, tmp_path):
+        r, seen, _ = self.run_with(make, tmp_path, screenshots="shared", shared_path="  ")
+        assert r.status_code == 400 and "Enter the shared folder path" in r.get_data(as_text=True)
+
+
+class TestSharedFolderCheck:
+    check = staticmethod(__import__("portal.app", fromlist=["x"]).shared_folder_problem)
+
+    @pytest.mark.parametrize("path", ["", "relative/dir", "..\\x", "C:", "\\\\host", "D:\\a\\..\\b", "D:\\a|b"])
+    def test_unusable_paths_are_explained(self, path):
+        assert self.check(path)
+
+    def test_a_writable_folder_passes_and_leaves_nothing_behind(self, tmp_path):
+        target = tmp_path / "shots"
+        assert self.check(str(target)) == ""
+        assert target.is_dir() and list(target.iterdir()) == []
+
+    def test_an_allowed_root_is_enforced(self, tmp_path):
+        assert "not one this service" in self.check(str(tmp_path), (r"\\fs.example.net\team",))
+        assert self.check(str(tmp_path), (str(tmp_path),)) == ""
+
+    def test_an_unwritable_place_is_reported(self, tmp_path):
+        blocker = tmp_path / "file.txt"
+        blocker.write_text("x")
+        assert "could not write" in self.check(str(blocker / "sub"))
 
 
 class TestNavigation:

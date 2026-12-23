@@ -44,13 +44,15 @@ def start(args: list[str]) -> int:
         print(f"Already running: http://127.0.0.1:{port}")
         return 0
     DATA.mkdir(parents=True, exist_ok=True)
+    # Not pythonw.exe and not DETACHED_PROCESS: with no console at all, the runs the
+    # portal starts (pytest, in a console-less child) wrote nothing and produced no
+    # report. CREATE_NO_WINDOW gives the server a hidden console of its own, which its
+    # children inherit, so nothing flashes on screen and closing your window does
+    # not reach it.
     interpreter = sys.executable
-    flags = 0
-    if os.name == "nt":
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
-        interpreter = str(pythonw) if pythonw.is_file() else sys.executable
-        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                 | subprocess.CREATE_NO_WINDOW)
+    if os.name == "nt" and Path(interpreter).name.lower() == "pythonw.exe":
+        interpreter = str(Path(interpreter).with_name("python.exe"))
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
     log = open(LOG_FILE, "ab")
     proc = subprocess.Popen([interpreter, str(ROOT / "scripts" / "serve_portal.py"), *args],
                             cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log,

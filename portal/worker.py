@@ -37,14 +37,37 @@ def subprocess_runner(input_csv: Path, result_json: Path, register, env=None, he
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    proc = subprocess.Popen(command, cwd=PROJECT_ROOT, env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
-    register(proc)
-    proc.wait()
+    # The run's console output goes to a file next to the job, so a failed run can
+    # say why. It holds test output only: no credential is ever printed.
+    with (result_json.parent / "run.log").open("wb") as log:
+        proc = subprocess.Popen(command, cwd=PROJECT_ROOT, env={**os.environ, **(env or {})},
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **kwargs)
+        register(proc)
+        proc.wait()
     try:
         return json.loads(result_json.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"ok": False, "error": "The run ended without producing a result."}
+
+
+def log_tail(path: Path, lines: int = 25, width: int = 300) -> str:
+    """The last lines of a run's own output, for the failure message.
+
+    The file ends with guided_run's JSON summary, which only repeats the failure
+    in a form nobody can read; it is cut off so the lines before it (the test
+    run's actual output) are the ones shown.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    raw = text.splitlines()
+    for index in range(len(raw) - 1, -1, -1):
+        if raw[index].rstrip() == "{":      # start of the trailing JSON document
+            raw = raw[:index]
+            break
+    kept = [line.rstrip()[:width] for line in raw if line.strip()]
+    return "\n".join(kept[-lines:])
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -128,7 +151,10 @@ class Worker:
                 self._procs[job_id] = proc
 
         with self._lock:
-            env = self._secrets.get(job_id)
+            env = dict(self._secrets.get(job_id) or {})
+        # Where screenshots go. A blank value is set on purpose so "Local" wins
+        # over any shared folder written in .env.
+        env["FIORI_SCREENSHOT_DIR"] = job.get("screenshot_dir") or ""
         try:
             outcome = self.runner(job_dir / "input.csv", job_dir / "outcome.json", register, env,
                                   headed=bool(job.get("headed")))
@@ -152,5 +178,8 @@ class Worker:
                                            "problems": (outcome.get("collected") or {}).get("problems", []),
                                            "missing": (outcome.get("collected") or {}).get("missing_count", 0)})
         else:
-            self.store.transition(job_id, (st.RUNNING,), st.FAILED,
-                                  error=str(outcome.get("error") or "The run did not produce a result."))
+            reason = str(outcome.get("error") or "The run did not produce a result.")
+            tail = log_tail(job_dir / "run.log")
+            if tail:
+                reason += "\n\nLast lines of the run's output:\n" + tail
+            self.store.transition(job_id, (st.RUNNING,), st.FAILED, error=reason)
