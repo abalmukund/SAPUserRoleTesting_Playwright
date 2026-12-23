@@ -37,3 +37,13 @@ def test_the_watcher_leaves_a_log_line_so_an_unattended_run_can_be_diagnosed(tmp
     cd.log("answered the certificate box with OK")
     text = (tmp_path / "Output" / "cert_dialog.log").read_text(encoding="utf-8")
     assert "answered the certificate box with OK" in text
+
+
+@pytest.mark.parametrize("title,image,expected", [
+    ("about:blank", "/home/u/ms-playwright/chromium-1/chrome-win/chrome", True),
+    ("Whatever", "/opt/google/chrome/chrome", False),
+    ("about:blank - Google Chrome for Testing", "", True),
+    ("Inbox", "", False),
+])
+def test_the_browser_is_recognised_by_title_or_location(title, image, expected):
+    assert cd.is_playwright_browser(title, image) is expected

@@ -74,6 +74,28 @@ def start(action: str | None = None, interval: float = 0.5) -> threading.Thread 
     return thread
 
 
+def _process_image(pid: int) -> str:  # pragma: no cover - needs Windows
+    """Full path of the program behind a process id, or ''."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        size = ctypes.c_ulong(1024)
+        buffer = ctypes.create_unicode_buffer(1024)
+        ok = kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
+        return buffer.value if ok else ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def is_playwright_browser(title: str, image_path: str) -> bool:
+    """Playwright's browser, by title or by where its program lives."""
+    return is_automation_browser(title) or "ms-playwright" in (image_path or "").lower()
+
+
 def _watch(action: str, interval: float) -> None:  # pragma: no cover - needs a desktop
     try:
         from pywinauto import Desktop
@@ -83,24 +105,34 @@ def _watch(action: str, interval: float) -> None:  # pragma: no cover - needs a 
         return
 
     desktop = Desktop(backend="uia")
-    seen_errors: set[str] = set()
+    seen: set[str] = set()
     button_name = BUTTONS[action]
+
+    def note(message: str) -> None:   # each distinct message once, not every half second
+        if message not in seen:
+            seen.add(message)
+            log(message)
+
     while True:
         time.sleep(interval)
         try:
+            found = []
             for window in desktop.windows(class_name="Chrome_WidgetWin_1"):
-                if not is_automation_browser(window.window_text()):
+                title = window.window_text()
+                if not is_playwright_browser(title, _process_image(window.process_id())):
                     continue
-                dialog = desktop.window(handle=window.handle).child_window(
-                    title=DIALOG_TITLE, control_type="Window")
+                found.append(title)
+                spec = desktop.window(handle=window.handle)
+                dialog = spec.child_window(title=DIALOG_TITLE)   # any control type
                 if not dialog.exists(timeout=0):
                     continue
-                dialog.child_window(title=button_name, control_type="Button").invoke()
+                button = dialog.child_window(title=button_name, control_type="Button")
+                if not button.exists(timeout=0):
+                    button = spec.child_window(title=button_name, control_type="Button")
+                button.invoke()
                 log(f"answered the certificate box with {button_name.upper()}")
                 time.sleep(1.5)
+            note(f"automation browser windows seen: {sorted(set(found))[:5] or 'none'}")
         except Exception as exc:
-            message = f"scan error: {type(exc).__name__} {str(exc)[:120]}"
-            if message not in seen_errors:   # each distinct error once, not every half second
-                seen_errors.add(message)
-                log(message)
+            note(f"scan error: {type(exc).__name__} {str(exc)[:120]}")
             continue  # a window closed mid-scan, or the tree was not ready: try again

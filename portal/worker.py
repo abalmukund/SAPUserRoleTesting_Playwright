@@ -37,14 +37,27 @@ def subprocess_runner(input_csv: Path, result_json: Path, register, env=None, he
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    proc = subprocess.Popen(command, cwd=PROJECT_ROOT, env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
-    register(proc)
-    proc.wait()
+    # The run's console output goes to a file next to the job, so a failed run can
+    # say why. It holds test output only: no credential is ever printed.
+    with (result_json.parent / "run.log").open("wb") as log:
+        proc = subprocess.Popen(command, cwd=PROJECT_ROOT, env={**os.environ, **(env or {})},
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **kwargs)
+        register(proc)
+        proc.wait()
     try:
         return json.loads(result_json.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"ok": False, "error": "The run ended without producing a result."}
+
+
+def log_tail(path: Path, lines: int = 15, width: int = 300) -> str:
+    """The last few lines of a run's output, for the failure message."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    kept = [line.rstrip()[:width] for line in text.splitlines() if line.strip()]
+    return "\n".join(kept[-lines:])
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -150,5 +163,8 @@ class Worker:
                                            "rows_collected": (outcome.get("collected") or {}).get("rows"),
                                            "missing": (outcome.get("collected") or {}).get("missing_count", 0)})
         else:
-            self.store.transition(job_id, (st.RUNNING,), st.FAILED,
-                                  error=str(outcome.get("error") or "The run did not produce a result."))
+            reason = str(outcome.get("error") or "The run did not produce a result.")
+            tail = log_tail(job_dir / "run.log")
+            if tail:
+                reason += "\n\nLast lines of the run's output:\n" + tail
+            self.store.transition(job_id, (st.RUNNING,), st.FAILED, error=reason)

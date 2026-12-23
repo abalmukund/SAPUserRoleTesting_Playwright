@@ -423,7 +423,7 @@ def run(args: argparse.Namespace) -> dict:
         outcome["summary"] = summarise_report(Path(collected["report"]))
     else:
         outcome["ok"] = False
-        outcome["error"] = "The run produced no report rows. Check the console window for the reason."
+        outcome["error"] = "The run produced no report rows."
     return outcome
 
 

@@ -20,7 +20,7 @@
       {% if job.summary.reading %}<p><small>{{ job.summary.reading }}</small></p>{% endif %}
     {% endif %}
   {% endif %}
-  {% if job.error %}<p class="card problem">{{ job.error }}</p>{% endif %}
+  {% if job.error %}<p class="card problem" style="white-space:pre-wrap">{{ job.error }}</p>{% endif %}
   {% if job.status in ('queued','running','draft') %}
   <form method="post" action="{{ url_for('cancel', job_id=job.id) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Cancel</button></form>

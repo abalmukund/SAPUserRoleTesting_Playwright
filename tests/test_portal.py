@@ -456,6 +456,29 @@ class TestBrowserChoice:
         assert 'value="show"' in page and 'value="hide"' in page
 
 
+class TestFailureReason:
+    def test_a_failed_run_shows_the_last_lines_of_its_output(self, make, tmp_path):
+        def runner(i, r, reg, env=None, headed=False):
+            (i.parent / "run.log").write_text("collecting\nERROR something went wrong\n", encoding="utf-8")
+            return {"ok": False, "error": "The run produced no report rows."}
+
+        app = make(runner=runner)
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        start(c, j)
+        app.extensions["portal"]["worker"].run_pending()
+        page = c.get(f"/jobs/{j}").get_data(as_text=True)
+        assert "ERROR something went wrong" in page and "Check the console" not in page
+
+    def test_the_tail_is_short_and_bounded(self, tmp_path):
+        from portal.worker import log_tail
+        f = tmp_path / "run.log"
+        f.write_text("\n".join(f"line {i} " + "x" * 1000 for i in range(100)), encoding="utf-8")
+        out = log_tail(f).splitlines()
+        assert len(out) == 15 and all(len(line) <= 300 for line in out) and out[-1].startswith("line 99")
+        assert log_tail(tmp_path / "missing.log") == ""
+
+
 class TestNavigation:
     def test_plan_and_result_pages_link_back_home(self, make, tmp_path):
         c = make().test_client()
