@@ -456,6 +456,26 @@ class TestBrowserChoice:
         assert 'value="show"' in page and 'value="hide"' in page
 
 
+class TestResultReconciliation:
+    def test_the_page_shows_found_of_asked_and_any_problem(self, make, tmp_path):
+        base = fake_runner_factory()
+
+        def runner(i, r, reg, env=None, headed=False):
+            out = base(i, r, reg)
+            out["analysis"] = {"rows_selected": 4}
+            out["collected"]["rows"] = 3
+            out["collected"]["problems"] = ["2 row(s) in the output folder were not part of this run and were left out."]
+            return out
+
+        app = make(runner=runner)
+        c = app.test_client()
+        j = job_id_from(upload(c, sheet_bytes(tmp_path)))
+        start(c, j)
+        app.extensions["portal"]["worker"].run_pending()
+        page = c.get(f"/jobs/{j}").get_data(as_text=True)
+        assert "3 of 4 rows have a result" in page and "were left out" in page
+
+
 class TestNavigation:
     def test_plan_and_result_pages_link_back_home(self, make, tmp_path):
         c = make().test_client()

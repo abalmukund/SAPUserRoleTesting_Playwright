@@ -15,8 +15,9 @@
   {% if job.status == 'done' %}
     <p><a href="{{ url_for('download', job_id=job.id) }}"><b>Download the result sheet</b></a></p>
     {% if job.summary %}
-      <p>{{ job.summary.rows_collected }} rows collected.
+      <p>{{ job.summary.rows_collected }}{% if job.summary.rows_asked %} of {{ job.summary.rows_asked }}{% endif %} rows have a result.
       {% if job.summary.missing %}<b>{{ job.summary.missing }} selected row(s) are missing from the result.</b>{% endif %}</p>
+      {% for problem in job.summary.problems %}<p class="card note">{{ problem }}</p>{% endfor %}
       {% if job.summary.reading %}<p><small>{{ job.summary.reading }}</small></p>{% endif %}
     {% endif %}
   {% endif %}

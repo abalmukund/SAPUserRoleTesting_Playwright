@@ -288,7 +288,8 @@ def _read_part(path: Path) -> tuple[list[dict], list[str]]:
     return rows, []
 
 
-def collect_reports(output_dir: Path, since: float, session: str, expected: list[str]) -> dict:
+def collect_reports(output_dir: Path, since: float, session: str, expected: list[str],
+                    users: dict[str, str] | None = None) -> dict:
     """Merge every report written since `since` into one sheet.
 
     Parts come from whichever mode ran: one file for sequential, one per batch,
@@ -312,6 +313,30 @@ def collect_reports(output_dir: Path, since: float, session: str, expected: list
                 overwritten += 1
             merged[row["TestID"]] = row
 
+    # Reconcile with what was asked for. Anything else in the output folder that
+    # was written during the run (another run's report, a leftover appended
+    # file) is not this run's result and must not inflate it.
+    wanted = set(expected)
+    unexpected = sorted(set(merged) - wanted, key=_natural) if wanted else []
+    for key in unexpected:
+        del merged[key]
+    if unexpected:
+        problems.append(
+            f"{len(unexpected)} row(s) in the output folder were not part of this run and were left "
+            f"out (first: {unexpected[:5]}). Another run may be writing to the same folder."
+        )
+    wrong_user: list[str] = []
+    if users:
+        for key, row in merged.items():
+            asked, got = users.get(key, ""), (row.get("Test User ID") or "").strip()
+            if asked and got and asked.lower() != got.lower():
+                wrong_user.append(key)
+        if wrong_user:
+            problems.append(
+                f"{len(wrong_user)} row(s) report a different test user than the sheet "
+                f"(first: {sorted(wrong_user, key=_natural)[:5]}): the result may belong to another run."
+            )
+
     ordered = [merged[key] for key in sorted(merged, key=_natural)]
     final = output_dir / f"{FINAL_PREFIX}{session}.csv"
     if ordered:
@@ -329,6 +354,8 @@ def collect_reports(output_dir: Path, since: float, session: str, expected: list
         "rows": len(ordered),
         "missing_count": len(missing),
         "missing_first": missing[:20],
+        "unexpected_count": len(unexpected),
+        "wrong_user_count": len(wrong_user),
         "problems": problems,
     }
 
@@ -415,8 +442,10 @@ def run(args: argparse.Namespace) -> dict:
     code = subprocess.call(command, cwd=PROJECT_ROOT, env=env, creationflags=flags,
                            stdin=subprocess.DEVNULL if no_prompt else None)
 
-    selected = [c.test_id for c in load_cases(Path(args.input)) if c.should_run]
-    collected = collect_reports(PROJECT_ROOT / "Output", started - 2, session, selected)
+    chosen = [c for c in load_cases(Path(args.input)) if c.should_run]
+    selected = [c.test_id for c in chosen]
+    collected = collect_reports(PROJECT_ROOT / "Output", started - 2, session, selected,
+                                users={c.test_id: c.user for c in chosen})
     outcome["child_exit_code"] = code  # non-zero is normal: failed observations fail tests
     outcome["collected"] = collected
     if collected["report"]:

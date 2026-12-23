@@ -221,6 +221,44 @@ def write_part(directory: Path, name: str, test_ids: list[str], status: str = "P
     return path
 
 
+class TestReconcile:
+    """The result must describe the rows asked for -- no more, no fewer, for the right users."""
+
+    def test_rows_from_another_run_in_the_folder_are_left_out(self, tmp_path):
+        write_part(tmp_path, "UserRole_Result_20260101-090000.csv", ["Test1", "Test2", "Test3", "Test4"])
+        write_part(tmp_path, "UserRole_Result_w1_20260101-090500.csv", [f"Test{i}" for i in range(50, 56)])
+
+        result = gr.collect_reports(tmp_path, 0, "S1", ["Test1", "Test2", "Test3", "Test4"])
+
+        assert result["rows"] == 4 and result["unexpected_count"] == 6
+        assert any("not part of this run" in p for p in result["problems"])
+
+    def test_the_final_sheet_holds_only_the_requested_rows(self, tmp_path):
+        write_part(tmp_path, "UserRole_Result_20260101-090000.csv", ["Test1", "Test2", "Test9"])
+        result = gr.collect_reports(tmp_path, 0, "S1", ["Test1", "Test2"])
+        text = Path(result["report"]).read_text(encoding="utf-8-sig")
+        assert "Test9" not in text and "Test1" in text
+
+    def test_a_row_reporting_a_different_user_is_flagged(self, tmp_path):
+        part = write_part(tmp_path, "UserRole_Result_20260101-090000.csv", ["Test1", "Test2"])
+        rows = list(csv.DictReader(part.open(encoding="utf-8-sig")))
+        rows[1]["Test User ID"] = "SOMEONEELSE"
+        rows[0]["Test User ID"] = "testuser1"  # case differences are not a mismatch
+        with part.open("w", encoding="utf-8-sig", newline="") as h:
+            w = csv.DictWriter(h, fieldnames=list(RESULT_COLUMNS)); w.writeheader(); w.writerows(rows)
+
+        result = gr.collect_reports(tmp_path, 0, "S1", ["Test1", "Test2"],
+                                    users={"Test1": "TESTUSER1", "Test2": "TESTUSER2"})
+
+        assert result["wrong_user_count"] == 1
+        assert any("different test user" in p for p in result["problems"])
+
+    def test_a_clean_run_has_no_problems(self, tmp_path):
+        write_part(tmp_path, "UserRole_Result_20260101-090000.csv", ["Test1", "Test2"])
+        result = gr.collect_reports(tmp_path, 0, "S1", ["Test1", "Test2"], users={})
+        assert result["problems"] == [] and result["unexpected_count"] == 0 and result["missing_count"] == 0
+
+
 class TestCollect:
     def test_parts_merge_into_one_sheet_in_natural_order(self, tmp_path):
         write_part(tmp_path, "UserRole_Result_w1_20260101-090000.csv", ["Test10", "Test2"])
