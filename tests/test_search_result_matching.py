@@ -476,3 +476,75 @@ class TestNotFoundIsStillReachable:
 
         assert launchpad._search_hit() is None
         assert launchpad._search_hit("", "  ") is None
+
+
+class TestPlainTitleBesidesAnExtendedSibling:
+    """"My Situations" (F4154) opened "My Situations - Extended" (F4537).
+
+    The longer sibling was first on the page and the plain title is a substring of
+    its accessible name, so a loose substring match took it.
+    """
+
+    @staticmethod
+    def text(hit):
+        return " ".join(hit.inner_text().split())
+
+    def test_app_finder_boxes(self, page, launchpad):
+        page.set_content(results_page(
+            app_box("My Situations - Extended"),
+            app_box("My Situations", "Credit Management"),
+        ))
+        hit = launchpad._search_hit(*search_candidates("My Situations"))
+        assert self.text(hit) == "My Situations Credit Management"
+
+    def test_shell_search_tiles_with_accessible_names(self, page, launchpad):
+        page.set_content(results_page(
+            navigation_tile("My Situations - Extended", "Extended"),
+            navigation_tile("My Situations", "Credit Management"),
+        ))
+        hit = launchpad._search_hit(*search_candidates("My Situations"))
+        assert self.text(hit) == "My Situations Credit Management"
+
+    def test_a_tile_with_exactly_the_name_beats_one_with_a_subtitle(self, page, launchpad):
+        page.set_content(results_page(
+            app_box("My Situations", "Credit Management"),
+            app_box("My Situations"),
+        ))
+        assert self.text(launchpad._search_hit("My Situations")) == "My Situations"
+
+    def test_the_plain_tile_beats_a_same_titled_one_with_a_subtitle_listed_first(self, page, launchpad):
+        """Two tiles titled "My Situations": only one has nothing after the title."""
+        page.set_content(results_page(
+            navigation_tile("My Situations", "Extended"),
+            navigation_tile("My Situations", ""),
+        ))
+        assert self.text(launchpad._search_hit("My Situations")) == "My Situations"
+
+    def test_the_extended_one_is_still_reachable_when_it_is_what_the_row_names(self, page, launchpad):
+        page.set_content(results_page(
+            app_box("My Situations", "Credit Management"),
+            app_box("My Situations - Extended"),
+        ))
+        hit = launchpad._search_hit("My Situations - Extended")
+        assert self.text(hit) == "My Situations - Extended"
+
+    def test_a_retry_skips_the_tiles_already_opened(self, page, launchpad):
+        page.set_content(results_page(
+            app_box("My Situations - Extended"),
+            app_box("My Situations", "Credit Management"),
+            app_box("My Situations", "Other"),
+        ))
+        tried = frozenset()
+        order = []
+        for _ in range(4):
+            hit = launchpad._search_hit("My Situations", exclude=tried)
+            if hit is None:
+                break
+            text = self.text(hit).casefold()
+            order.append(text)
+            tried = tried | {text}
+        assert order == [
+            "my situations credit management",
+            "my situations other",
+            "my situations - extended",
+        ], "best match first, each tile once, then nothing left"

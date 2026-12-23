@@ -170,6 +170,8 @@ class AppOpenAttempt:
     hash_after: str = ""
     error_texts: list[str] = field(default_factory=list)
     detail: str = ""
+    # The rendered text of the tile/result that was clicked, so a retry can skip it.
+    tile_text: str = ""
 
     @property
     def reached_app(self) -> bool:
@@ -214,6 +216,7 @@ class AppOpenAttempt:
             "is_authorization_error": self.is_authorization_error,
             "reached_app": self.reached_app,
             "detail": self.detail,
+            "tile_text": self.tile_text,
         }
 
 
@@ -527,7 +530,8 @@ class Launchpad:
         except (PlaywrightTimeout, AssertionError):
             return False
 
-    def attempt_open_via_app_finder(self, search_term: str, *names: str) -> AppOpenAttempt:
+    def attempt_open_via_app_finder(self, search_term: str, *names: str,
+                                    exclude: frozenset[str] = frozenset()) -> AppOpenAttempt:
         """Find an app in the App Finder and open it.
 
         This is the path to use on a launchpad whose home page carries no tiles
@@ -564,7 +568,7 @@ class Launchpad:
         # as missing.
         wait_for_ui5(self.page, timeout=self.config.ui5_timeout)
 
-        hit = self._search_hit(*names, search_term)
+        hit = self._search_hit(*names, search_term, exclude=exclude)
         if hit is None:
             return AppOpenAttempt(
                 outcome=APP_NOT_FOUND,
@@ -579,7 +583,8 @@ class Launchpad:
 
         return self._click_and_wait(hit, target)
 
-    def attempt_open_by_search(self, search_term: str, *names: str) -> AppOpenAttempt:
+    def attempt_open_by_search(self, search_term: str, *names: str,
+                               exclude: frozenset[str] = frozenset()) -> AppOpenAttempt:
         """Search for an app and open the matching result, without raising.
 
         `names` are the titles to match a result against, tried in order. The
@@ -604,7 +609,7 @@ class Launchpad:
                 detail=f"Launchpad search for {search_term!r} failed: {exc}"[:1000],
             )
 
-        hit = self._search_hit(*names, search_term)
+        hit = self._search_hit(*names, search_term, exclude=exclude)
         if hit is None:
             return AppOpenAttempt(
                 outcome=APP_NOT_FOUND,
@@ -623,6 +628,10 @@ class Launchpad:
         """Click a result and report whether the app came up."""
         hash_before = current_hash(self.page)
         try:
+            tile_text = " ".join(hit.inner_text(timeout=1_000).split()).casefold()
+        except (PlaywrightTimeout, AssertionError, PlaywrightError):
+            tile_text = ""
+        try:
             hit.scroll_into_view_if_needed()
             hit.click()
             new_hash = wait_for_hash_change(
@@ -636,6 +645,7 @@ class Launchpad:
                 hash_after=current_hash(self.page),
                 error_texts=self.collect_error_texts(),
                 detail=str(exc)[:1000],
+                tile_text=tile_text,
             )
 
         error_texts = self.collect_error_texts()
@@ -644,9 +654,10 @@ class Launchpad:
             target=target,
             hash_after=new_hash,
             error_texts=error_texts,
+            tile_text=tile_text,
         )
 
-    def _search_hit(self, *names: str) -> Locator | None:
+    def _search_hit(self, *names: str, exclude: frozenset[str] = frozenset()) -> Locator | None:
         """First visible search result matching any of `names`.
 
         `names` is expected most-specific-first (see `cases.search_candidates`),
@@ -675,6 +686,16 @@ class Launchpad:
         # happened to be first.
         wanted = [name for name in names if name.strip()]
 
+        # A retry after the identity check found the wrong app: the same results,
+        # best match first, skipping every tile already opened. Only rendered text
+        # is used, because it is the one thing that tells the tiles apart.
+        if exclude:
+            for name in wanted:
+                for _, text, item in self._ranked_results(name):
+                    if text not in exclude:
+                        return item
+            return None
+
         # App Finder results are not links or buttons -- they are AppBox
         # controls with an "option" role -- so role-based matching alone misses
         # them, and the container-plus-text strategies carry the load.
@@ -696,14 +717,41 @@ class Launchpad:
         # tiles per candidate would cost more than the search did.
         rendered: list[tuple[Locator, str]] | None = None
 
-        for name in wanted:
-            for strategy in strategies:
+        def first_visible(chosen) -> Locator | None:
+            for strategy in chosen:
                 try:
                     candidate = strategy(name).first
                     if candidate.count() > 0 and candidate.is_visible():
                         return candidate
                 except (PlaywrightTimeout, AssertionError):
                     continue
+            return None
+
+        for name in wanted:
+            # Exact accessible-name matches first. The loose, substring ones come only
+            # after the rendered-title comparison below: a substring match takes
+            # whichever tile is first in the page, and "My Situations" is a substring
+            # of "My Situations - Extended".
+            hit = first_visible(strategies[:3])
+            if hit is not None:
+                return hit
+            if rendered is None:
+                rendered = self._rendered_results()
+            ranked = self._ranked_results(name, rendered)
+            # The tile whose whole text is the name beats one that merely has the name
+            # as its title and then adds a subtitle -- even when that one comes first.
+            for rank, _, item in ranked:
+                if rank == 0:
+                    return item
+            hit = first_visible(strategies[3:4])
+            if hit is not None:
+                return hit
+            for rank, _, item in ranked:
+                if rank == 1:
+                    return item
+            hit = first_visible(strategies[4:])
+            if hit is not None:
+                return hit
 
             # Then this name against each result's own RENDERED text. This is
             # what finds a title-plus-subtitle tile, and none of the strategies
@@ -733,6 +781,43 @@ class Launchpad:
                     return item
 
         return None
+
+    def _ranked_results(self, name: str, rendered=None):
+        """(rank, text, item) for every rendered result that fits `name`, best first.
+
+        rank 0  the whole tile text is the name
+        rank 1  the tile's title line is the name (a subtitle follows)
+        rank 2  the text begins with the name        ("My Situations - Extended")
+        rank 3  the name appears somewhere in it
+        Ties keep page order, so the choice is stable.
+        """
+        folded = " ".join(name.split()).casefold()
+        if rendered is None:
+            rendered = self._rendered_results()
+        ranked = []
+        for position, (item, text) in enumerate(rendered):
+            if text == folded:
+                rank = 0
+            elif text.startswith(folded + " ") and self._title_line(item) == folded:
+                rank = 1
+            elif text.startswith(folded):
+                rank = 2
+            elif folded in text:
+                rank = 3
+            else:
+                continue
+            ranked.append((rank, position, text, item))
+        ranked.sort(key=lambda entry: (entry[0], entry[1]))
+        return [(rank, text, item) for rank, _, text, item in ranked]
+
+    @staticmethod
+    def _title_line(item: Locator) -> str:
+        """The first rendered line of a result: its title, without the subtitle."""
+        try:
+            lines = [line.strip() for line in item.inner_text(timeout=1_000).splitlines() if line.strip()]
+        except (PlaywrightTimeout, AssertionError, PlaywrightError):
+            return ""
+        return " ".join(lines[0].split()).casefold() if lines else ""
 
     def _rendered_results(self) -> list[tuple[Locator, str]]:
         """Every visible search result, with its rendered text, in page order.
