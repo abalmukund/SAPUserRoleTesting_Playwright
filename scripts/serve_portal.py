@@ -42,7 +42,8 @@ def main(argv: list[str] | None = None) -> int:
 
     users = {u.strip() for u in os.environ.get("FIORI_WEB_USERS", "").split(",") if u.strip()} or None
     app = create_app(args.data_dir, auth=args.auth, allowed_users=users,
-                     secret=os.environ.get("FIORI_WEB_SECRET"), retention_days=args.retention_days)
+                     secret=os.environ.get("FIORI_WEB_SECRET"),
+                     shared_roots=tuple(r.strip() for r in os.environ.get("FIORI_WEB_SHARED_ROOTS", "").split(",") if r.strip()), retention_days=args.retention_days)
     if not central_credentials_present():
         print("Note: no shared diagnostic account is set (" + ", ".join(CENTRAL) + "), so each "
               "run asks for one on the page. That is fine for personal use.")

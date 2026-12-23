@@ -75,6 +75,7 @@ The header is trusted completely, so **the proxy must be the only way in**
 | `FIORI_WEB_USERS` | Comma-separated allow-list of user names; empty means anyone the proxy lets through |
 | `FIORI_WEB_SECRET` | Fixed key for browser sessions; random per start if unset |
 | `FIORI_WEB_DATA` | Where jobs are stored (default `portal_data/`, git-ignored) |
+| `FIORI_WEB_SHARED_ROOTS` | Optional comma-separated prefixes (e.g. `\\\\fileserver\\team`) that a shared screenshot folder must start with. Set it on a shared machine so people cannot point the service at arbitrary locations |
 | `FIORI_WEB_RETENTION_DAYS` | Days to keep jobs (default 14) |
 
 ## Running it as a service
@@ -88,6 +89,16 @@ run is marked **did not complete** and must be submitted again.
 
 `GET /health` (no sign-in) reports job counts and whether the shared accounts
 are configured, for monitoring. It never returns a value.
+
+## Where screenshots go
+
+The plan page asks: **Local** (the Output folder on the computer running the
+service) or **Shared folder**. For Shared, type a full path
+(`\\\\server\\share\\folder`). You must have access to it: the run saves with
+your Windows account, and the service checks it can write there before the run
+starts. The result sheet then cites that path. If the folder becomes unreachable
+mid-run, the suite falls back to the local folder and says so, rather than citing
+files that do not exist.
 
 ## Headless or watching the browser
 

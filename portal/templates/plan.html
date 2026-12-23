@@ -14,6 +14,14 @@
   <p>Runs are done one at a time. If someone else is running, yours waits in line.</p>
   <form method="post" action="{{ url_for('start', job_id=job_id) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h3>Screenshots</h3>
+    <p><label><input type="radio" name="screenshots" value="local" checked> Local: keep them on the computer running this service, beside the results</label><br>
+    <label><input type="radio" name="screenshots" value="shared"> Shared folder, so others can open them</label></p>
+    <p><label>Shared folder path <input name="shared_path" size="50" autocomplete="off"
+       placeholder="\\server\share\folder"></label><br>
+    <small>Only used if you choose Shared. <b>You must have access to this folder</b>: the run saves the
+    screenshots there with your Windows account, and the sheet cites that path. It is checked before the run
+    starts.</small></p>
     <h3>Browser</h3>
     <p><label><input type="radio" name="browser" value="hide" checked> Run in the background (faster, nothing on screen)</label><br>
     <label><input type="radio" name="browser" value="show"> Show the browser window so I can watch

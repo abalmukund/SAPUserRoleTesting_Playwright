@@ -20,6 +20,8 @@
       {% if job.summary.reading %}<p><small>{{ job.summary.reading }}</small></p>{% endif %}
     {% endif %}
   {% endif %}
+  {% if job.status == 'done' %}<p><small>Screenshots:
+    {% if job.screenshot_dir %}{{ job.screenshot_dir }}{% else %}in the Output folder on the computer running this service{% endif %}.</small></p>{% endif %}
   {% if job.error %}<p class="card problem" style="white-space:pre-wrap">{{ job.error }}</p>{% endif %}
   {% if job.status in ('queued','running','draft') %}
   <form method="post" action="{{ url_for('cancel', job_id=job.id) }}">

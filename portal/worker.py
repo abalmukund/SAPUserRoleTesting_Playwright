@@ -151,7 +151,10 @@ class Worker:
                 self._procs[job_id] = proc
 
         with self._lock:
-            env = self._secrets.get(job_id)
+            env = dict(self._secrets.get(job_id) or {})
+        # Where screenshots go. A blank value is set on purpose so "Local" wins
+        # over any shared folder written in .env.
+        env["FIORI_SCREENSHOT_DIR"] = job.get("screenshot_dir") or ""
         try:
             outcome = self.runner(job_dir / "input.csv", job_dir / "outcome.json", register, env,
                                   headed=bool(job.get("headed")))
