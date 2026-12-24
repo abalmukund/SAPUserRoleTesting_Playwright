@@ -246,6 +246,14 @@ def pytest_configure(config):
 
 
 @pytest.fixture(scope="session")
+def su53_logs(fiori_config, run_id, result_writer):
+    """Writes the per-user SU53 log for rows denied with return code 4."""
+    from fiori.su53_log import Su53LogWriter
+
+    return Su53LogWriter(result_writer.screenshot_dir, run_id, fiori_config.su53_log_codes)
+
+
+@pytest.fixture(scope="session")
 def browser_type_launch_args(browser_type_launch_args):
     """Launch Chromium in incognito mode.
 

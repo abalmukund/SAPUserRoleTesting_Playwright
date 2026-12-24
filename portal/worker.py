@@ -171,11 +171,15 @@ class Worker:
         report = ((outcome.get("collected") or {}).get("report")) if isinstance(outcome, dict) else None
         if outcome.get("ok") and report and Path(report).is_file():
             shutil.copyfile(report, job_dir / "result.csv")
+            logs = outcome.get("su53_logs") or {}
+            if logs.get("zip") and Path(logs["zip"]).is_file():
+                shutil.copyfile(logs["zip"], job_dir / "su53_logs.zip")
             self.store.transition(job_id, (st.RUNNING,), st.DONE,
                                   summary={**(outcome.get("summary") or {}),
                                            "rows_collected": (outcome.get("collected") or {}).get("rows"),
                                            "rows_asked": (outcome.get("analysis") or {}).get("rows_selected"),
                                            "problems": (outcome.get("collected") or {}).get("problems", []),
+                                           "su53_users": (outcome.get("su53_logs") or {}).get("users", []),
                                            "missing": (outcome.get("collected") or {}).get("missing_count", 0)})
         else:
             reason = str(outcome.get("error") or "The run did not produce a result.")

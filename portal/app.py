@@ -302,6 +302,15 @@ def create_app(data_dir: Path | str, *, auth: str = "none", allowed_users: set[s
         return send_file(path, as_attachment=True, download_name=f"UserRole_Result_{job['id']}.csv",
                          mimetype="text/csv")
 
+    @app.get("/jobs/<job_id>/su53-logs")
+    def download_su53(job_id):
+        job = mine(job_id)
+        path = jobs_dir / job["id"] / "su53_logs.zip"
+        if job["status"] != st.DONE or not path.is_file():
+            abort(404)
+        return send_file(path, as_attachment=True, download_name=f"SU53_logs_{job['id']}.zip",
+                         mimetype="application/zip")
+
     if start_worker:
         worker.start()
     return app

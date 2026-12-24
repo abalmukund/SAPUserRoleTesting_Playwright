@@ -338,6 +338,12 @@ class FioriConfig:
         default_factory=lambda: _env_ints("FIORI_SU53_FAILURE_CODES", (4, 12))
     )
 
+    # Which SU53 return codes make a row's SU53 log worth keeping (fiori/su53_log.py).
+    # Only 4 by default: a plain "no authorization".
+    su53_log_codes: tuple[int, ...] = field(
+        default_factory=lambda: _env_ints("FIORI_SU53_LOG_CODES", (4,))
+    )
+
     # --------------------------------------------------------------- batching
     # Run the campaign in slices instead of one enormous process.
     #

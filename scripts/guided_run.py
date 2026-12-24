@@ -45,6 +45,7 @@ import csv
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -360,6 +361,52 @@ def collect_reports(output_dir: Path, since: float, session: str, expected: list
     }
 
 
+def collect_su53_logs(bases: list[Path], since: float, session: str, out_dir: Path,
+                      publish_to: Path | None = None) -> dict:
+    """Zip the per-user SU53 logs written during this run (see fiori/su53_log.py).
+
+    Looks in every folder screenshots may have gone to, because a shared folder that
+    became unreachable falls back to the local one. Nothing is zipped, and no file is
+    made, when no user was denied with a qualifying return code.
+    """
+    import zipfile
+
+    found: list[tuple[Path, str]] = []
+    for base in {Path(b) for b in bases if b}:
+        root = base / "su53_logs"
+        if not root.is_dir():
+            continue
+        for path in root.rglob("SU53_*"):
+            if path.suffix in (".csv", ".txt") and path.stat().st_mtime >= since:
+                found.append((path, str(path.relative_to(root))))
+    if not found:
+        return {"zip": "", "files": 0, "users": [], "published": ""}
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / f"SU53_logs_{session}.zip"
+    seen: set[str] = set()
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, arcname in sorted(found, key=lambda item: item[1]):
+            if arcname in seen:
+                continue
+            seen.add(arcname)
+            archive.write(path, arcname)
+    users = sorted({Path(name).stem[len("SU53_"):] for name in seen})
+    info = {"zip": str(target), "files": len(seen), "users": users, "published": ""}
+    if publish_to:
+        # The shared (or chosen) folder is where the team looks; the copy in
+        # Output/ stays so the portal can serve it without reaching the share.
+        try:
+            folder = Path(publish_to) / "su53_logs"
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(target, folder / target.name)
+            info["published"] = str(folder / target.name)
+        except OSError as exc:
+            info["publish_error"] = str(exc)[:200]
+    return info
+
+
 def summarise_report(path: Path) -> dict:
     """Counts per observation, and which rows failed. Observations, not verdicts."""
     path = Path(path)
@@ -447,6 +494,16 @@ def run(args: argparse.Namespace) -> dict:
     collected = collect_reports(PROJECT_ROOT / "Output", started - 2, session, selected,
                                 users={c.test_id: c.user for c in chosen})
     outcome["child_exit_code"] = code  # non-zero is normal: failed observations fail tests
+    try:
+        from fiori.config import FioriConfig
+
+        shared = FioriConfig().screenshot_dir
+    except Exception:  # noqa: BLE001 - the logs are a bonus; never fail the run over them
+        shared = None
+    outcome["su53_logs"] = collect_su53_logs(
+        [PROJECT_ROOT / "Output", *([shared] if shared else [])], started - 2, session, PROJECT_ROOT / "Output",
+        publish_to=shared,
+    )
     outcome["collected"] = collected
     if collected["report"]:
         outcome["summary"] = summarise_report(Path(collected["report"]))

@@ -158,7 +158,7 @@ class UserPhase:
 
 @pytest.mark.parametrize("case", CASE_PARAMS)
 def test_user_role_authorization(
-    case: RoleCase, browser, fiori_config, run_id, result_writer, credentials
+    case: RoleCase, browser, fiori_config, run_id, result_writer, credentials, su53_logs
 ):
     evidence = EvidenceBundle(fiori_config.evidence_dir, run_id, case.case_id)
 
@@ -319,6 +319,14 @@ def test_user_role_authorization(
                 case.test_id,
                 ran_auth_check=_ran_auth_check(phase.attempt),
             )
+            # SU53 forgets: keep its text now if this user was denied with code 4.
+            try:
+                saved = su53_logs.record(case, su53_result)
+                if saved:
+                    row.su53_log = result_writer.cite_path(saved)
+                    evidence.step("SU53 log kept (return code 4)", file=row.su53_log)
+            except OSError as exc:
+                evidence.step("WARNING: could not write the SU53 log", error=str(exc)[:200])
         else:
             # Default-constructed results, so the evidence manifest still
             # records the two keys with `transaction_opened` false rather than
