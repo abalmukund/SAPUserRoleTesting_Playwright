@@ -100,6 +100,23 @@ starts. The result sheet then cites that path. If the folder becomes unreachable
 mid-run, the suite falls back to the local folder and says so, rather than citing
 files that do not exist.
 
+## SU53 logs for return code 4
+
+SU53 holds only a user's latest failure and ages out. So whenever a row's SU53
+shows **return code 4**, the run saves it right then, in the screenshot folder
+you chose (Local or Shared):
+
+- `su53_logs/<run>/SU53_<user>.csv` - one line per denial (object, return code,
+  result, the time window searched), plus `SU53_<user>.txt` with the full SU53 text.
+- The result sheet's **SU53 Log File** column cites that `.csv` for the row
+  (blank when there was no code-4 denial).
+- At the end the files are zipped as `su53_logs/SU53_logs_<session>.zip` in the
+  same folder, and the job page offers the zip to download.
+
+Users with no code-4 denial get no files. `FIORI_SU53_LOG_CODES` changes which
+codes qualify (for example `4,12`). Gateway error logs are not kept; filter
+them by timestamp.
+
 ## Headless or watching the browser
 
 The plan page lets each person choose **run in the background** (default,

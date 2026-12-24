@@ -14,6 +14,13 @@
   <p>{{ job.rows }} row(s). This page refreshes by itself while the run is active.</p>
   {% if job.status == 'done' %}
     <p><a href="{{ url_for('download', job_id=job.id) }}"><b>Download the result sheet</b></a></p>
+    {% if job.summary and job.summary.su53_users %}
+      <p><a href="{{ url_for('download_su53', job_id=job.id) }}"><b>Download the SU53 logs</b></a>
+      ({{ job.summary.su53_users | length }} user(s) denied with return code 4:
+      {{ job.summary.su53_users[:10] | join(', ') }}{% if job.summary.su53_users | length > 10 %} &hellip;{% endif %})</p>
+    {% elif job.summary %}
+      <p><small>No user was denied with return code 4, so there are no SU53 logs to keep.</small></p>
+    {% endif %}
     {% if job.summary %}
       <p>{{ job.summary.rows_collected }}{% if job.summary.rows_asked %} of {{ job.summary.rows_asked }}{% endif %} rows have a result.
       {% if job.summary.missing %}<b>{{ job.summary.missing }} selected row(s) are missing from the result.</b>{% endif %}</p>

@@ -154,6 +154,9 @@ RESULT_COLUMNS = (
     # master record). Populated only when `Authorisation check` is Failed; see
     # `AUTH_CODE_NONE` for the one case where a failure carries no code.
     "Auth Error Code",
+    # Where the SU53 log for this row was kept (see `fiori/su53_log.py`). Filled
+    # only for a row whose SU53 showed return code 4; blank otherwise.
+    "SU53 Log File",
 )
 
 PASSED = "Passed"
@@ -286,6 +289,7 @@ class ResultRow:
     # so there is no code", and a sheet full of N/A in a column people filter on
     # to find denials would be noise. AUTH_CODE_NONE covers the other case.
     auth_error_code: str = ""
+    su53_log: str = ""
 
     def __post_init__(self) -> None:
         if not self.execution_date or not self.execution_time:
@@ -318,6 +322,7 @@ class ResultRow:
             "Authorisation check": self.auth_check,
             "Auth Error SS": self.auth_ss or NA,
             "Auth Error Code": self.auth_error_code,
+            "SU53 Log File": self.su53_log,
         }
 
 
@@ -395,6 +400,15 @@ class ResultWriter:
     def add(self, row: ResultRow) -> None:
         with self.path.open("a", newline="", encoding="utf-8") as handle:
             csv.DictWriter(handle, fieldnames=list(RESULT_COLUMNS)).writerow(row.to_csv_dict())
+
+    def cite_path(self, target: Path) -> str:
+        """The path to write in the sheet for a file kept under the screenshot folder."""
+        target = Path(target)
+        if self.screenshot_base and self.screenshot_dir in target.parents:
+            separator = "\\" if "\\" in self.screenshot_base else "/"
+            parts = target.relative_to(self.screenshot_dir).parts
+            return self.screenshot_base + separator + separator.join(parts)
+        return str(target if target.is_absolute() else target.resolve())
 
     def cite_screenshot(self, source: Path | None, stem: str, test_id: str) -> str:
         """Copy `source` into the report folder and return the path to cite.
